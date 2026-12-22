@@ -8,28 +8,54 @@ import {
   makeWorld,
 } from "../helpers/mca-fixture.mjs";
 
-const HEADING = "What's new in 0.2.4:";
+const headingOf = (version) => `What's new in ${version}:`;
+const HEADING = headingOf("0.2.4");
 
 describe("whatsNewLines", () => {
   const rows = [
-    ["0.2.3", "0.2.4", true],
-    ["0.2.3", "0.3.0", true],
-    ["0.2.3", "0.2.3", false],
-    ["0.2.4", "0.2.4", false],
-    ["0.2.4", "0.3.0", false],
-    ["0.2.4", "0.2.3", false],
-    ["0.2.3+abc123", "0.2.4+def456", true],
-    ["0.2.4+abc123", "0.2.4+def456", false],
-    [null, "0.2.4", false],
-    ["0.2.3", "not-a-version", false],
+    ["0.2.3", "0.2.4", ["0.2.4"]],
+    ["0.2.3", "0.3.0", ["0.2.4", "0.3.0"]],
+    ["0.2.3", "0.2.3", []],
+    ["0.2.4", "0.2.4", []],
+    ["0.2.4", "0.3.0", ["0.3.0"]],
+    ["0.3.0", "0.3.0", []],
+    ["0.2.4", "0.2.3", []],
+    ["0.2.3+abc123", "0.2.4+def456", ["0.2.4"]],
+    ["0.2.4+abc123", "0.2.4+def456", []],
+    [null, "0.2.4", []],
+    ["0.2.3", "not-a-version", []],
   ];
   for (const [from, to, shown] of rows) {
-    test(`${from} to ${to} ${shown ? "prints" : "prints nothing"}`, () => {
+    test(`${from} to ${to} prints [${shown.join(", ")}]`, () => {
       const lines = whatsNewLines(from, to);
-      assert.equal(lines.length > 0, shown);
-      for (const line of lines) assert.ok(line.startsWith(HEADING), line);
+      const headings = lines.map((line) => line.slice(0, HEADING.length));
+      assert.deepEqual([...new Set(headings)], shown.map(headingOf));
     });
   }
+});
+
+test("the 0.3.0 row names the new roles, offers and the helper switch", () => {
+  const text = whatsNewLines("0.2.4", "0.3.0").join("\n");
+  for (const phrase of [
+    "accessibility-auditor",
+    "seo-specialist",
+    "copywriter",
+    "researcher",
+    "kb-mobile-accessibility",
+    "WCAG 2.2",
+    "mca update --statusline on",
+    "MCA_SKIP_HELPERS=1",
+    "mca plugins",
+    "recommended plugins of the official organization only",
+    "report pdf",
+    "lane",
+    "asked again",
+    "plugin-requires",
+    "report-pdf",
+  ]) {
+    assert.ok(text.includes(phrase), phrase);
+  }
+  assert.ok(whatsNewLines("0.2.4", "0.3.0").length <= 14);
 });
 
 test("every row has a version, plain lines and a list of offers", () => {

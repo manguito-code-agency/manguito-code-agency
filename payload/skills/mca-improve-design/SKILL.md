@@ -17,6 +17,7 @@ The owner asks to improve, refine, restyle or polish the look of a screen, compo
 - `web-checker` or `device-checker`: captures and plain facts, no taste, no edits (`mca-visual-qa`).
 - `motion-reviewer`: only when something animates (`mca-review-motion`).
 - `qa-engineer`: the repo's own gate (`mca-test`).
+- `report-writer`: builds the rounds page (`embed:` placeholders, `report inline`, `report check`, `report open`).
 
 ## Steps
 
@@ -26,13 +27,14 @@ The owner asks to improve, refine, restyle or polish the look of a screen, compo
 4. Plan with `mca-plan`: `.agents/state/plans/<topic>.md` with the rounds as steps (builder, critic, checker and motion passes marked), the capture sizes and the skills found installed. Human mirror and CHECKLIST rows per `mca-human-plan`. Approval is asked once per pass; round 4 and later tweaks need no new approval unless they add a screen or a repo.
 5. Each round, in order:
    - Before: the checker captures every screen and state the round touches at every size, viewport only, device pixel ratio 1, WebP or JPEG when the tool can, to `.agents/state/references/<topic>/rounds/<n>/<screen>-<state>-<size>-before.<ext>`. Dev overlays closed first.
+   - Capture command (web, before and after): the lead or `report-writer` runs `node .agents/core/bin/mca.mjs capture <url|report page> --sizes 390,768,1280,1440 --screen <screen> --state <state> --phase before|after --topic <topic> --round <n>` from the workspace root. It takes a loopback dev server URL or a checked report page, and writes the files under those names; `--scheme dark` adds `-dark` to each name (`<screen>-<state>-<size>-before-dark.<ext>`), so it never replaces the light capture. States that need clicks, a sign-in or outside fonts and images stay with the checker; `--allow-network` only when the owner asks for that run.
    - Score before (round 2, or when the plan asks): the critic gets the target, the before captures, the context files and the paths of impeccable's `reference/critique.md` and `reference/critique-rubric.md`. It returns the score table and the total over the applicable maximum. The lead saves it as `rounds/<n>/score-before.md`. Without impeccable installed there is no score; say so.
    - Build: a fresh builder with a self-contained brief: target, round focus, the brief template below.
    - After: the same captures, named `-after`. Then the second critic, a fresh agent, scores them into `rounds/<n>/score-after.md`.
    - Review with `mca-review`, adding the context files to the brief, plus the checker's facts from the after captures. IDs `<TOPIC>-<n>`, one fix pass, the review's round 2 confirms the IDs only.
    - Gate with `mca-test`.
    - Record one CHECKLIST row per round: round, focus, score before to after, review verdict, status with proof.
-   - Show before and after side by side on the `rounds` page of `mca-report`: written with `embed:` placeholders, run through `report inline`, then `report check` and `report open`.
+   - Show before and after side by side on the `rounds` page of `mca-report`, built by `report-writer`: written with `embed:` placeholders, run through `report inline`, then `report check` and `report open`.
    - Stop with `Ready for manual testing - round <n>: <what changed>` and the page path. Nothing is committed until the owner says so.
 
 ## Builder brief

@@ -1,7 +1,15 @@
 import { antigravityHooks } from "../hooks/antigravity.mjs";
-import { assemble, generatedBy, mapTier, mapTools } from "./shared.mjs";
+import {
+  assemble,
+  generatedBy,
+  mapTier,
+  mapTools,
+  ruleFile,
+} from "./shared.mjs";
 
 export const id = "antigravity";
+export const rulesDir = ".agents/rules";
+export const skillsDir = ".agents/skills";
 
 export const ALLOWED_TIERS = ["inherit", "flash_lite", "flash", "pro"];
 
@@ -19,6 +27,7 @@ export const KNOWN_TOOLS = [
   "edit_file",
   "run_command",
   "search_web",
+  "read_url_content",
   "invoke_subagent",
   "send_message",
   "manage_task",
@@ -29,6 +38,12 @@ export const KNOWN_TOOLS = [
 
 const preamble =
   "Harness: Antigravity. Spawn a specialist with `invoke_subagent` (`TypeName` is the role name) and a complete, self-contained brief. Omit its `Model` argument and never pass `inherit`: each role file sets its own model. Coordinate with `send_message` and `manage_task`. Search by running `rg`, `find` or `git grep` through `run_command`. Use only the tools this file lists.";
+
+function skillsPreamble({ skills }) {
+  if (skills === undefined) return preamble;
+  const paths = skills.map((name) => `.agents/skills/${name}/SKILL.md`);
+  return `${preamble}\n\nRead these skills first, when present: ${paths.join(", ")}`;
+}
 
 export function rolePath(name) {
   return `.agents/agents/${name}/agent.md`;
@@ -65,8 +80,19 @@ export function renderRole(role, config) {
   entries["generated-by"] = generatedBy;
   return {
     path: rolePath(role.name),
-    content: assemble(entries, preamble, role),
+    content: assemble(entries, skillsPreamble(role), role),
   };
+}
+
+export function renderPathRule(rule) {
+  const onDemand = rule.globs.length === 0;
+  const fields = onDemand
+    ? ["trigger: model_decision"]
+    : ["trigger: glob", `globs: ${JSON.stringify(rule.globs.join(", "))}`];
+  if (rule.description !== null) {
+    fields.push(`description: ${JSON.stringify(rule.description)}`);
+  }
+  return ruleFile(rulesDir, rule, fields);
 }
 
 export function renderHooks() {

@@ -2,8 +2,13 @@ import { existsSync } from "node:fs";
 import { homedir as osHomedir } from "node:os";
 import { join } from "node:path";
 import { InstallerError } from "./confine.mjs";
-import { requireEngine } from "./engine.mjs";
-import { openSession, writeLock } from "./apply.mjs";
+import { requireEngine, vouchedHashes } from "./engine.mjs";
+import {
+  applyStatusLine,
+  applySync,
+  openSession,
+  writeLock,
+} from "./apply.mjs";
 import { effectiveKit, permissionsSetting } from "./manifest.mjs";
 import {
   PERMISSIONS_QUESTION,
@@ -16,17 +21,14 @@ import {
 import {
   NETWORK_CODES,
   PINNED_INTERACTIVE_NOTE,
-  PINNED_NOTE,
-  installFetched,
   loadCatalog,
-  detectStacks,
-  pendingOffers,
   retireSuperseded,
   retiredNotice,
   updateSkills,
 } from "./skills.mjs";
+import { offerSkills, runSkillScreen } from "./skill-picks.mjs";
 import { resolveProgramConsent } from "./consent-ask.mjs";
-import { findChildRepos } from "./detect.mjs";
+import { chooseStatusLine, statusLineRecord } from "./statusline.mjs";
 import { isSealed } from "./surface.mjs";
 import { runUpgrade } from "./upgrade.mjs";
 import { plainSteps } from "./steps.mjs";
@@ -34,68 +36,22 @@ import { plainSteps } from "./steps.mjs";
 const OFFLINE_NOTE = "Note: skill checks skipped (offline or git unavailable).";
 const NOT_INTERACTIVE_NOTE =
   "Note: this shell is not interactive, so every question was answered no; rerun with --yes to accept.";
+const OTHER_PLUGINS_NOTE =
+  "Note: plugins are checked and offered in the current workspace only; other workspaces have plugins, run mca update in each.";
 const OUTSIDE_NOTE =
   "Note: run mca update inside a workspace to update its skills.";
 
-const OFFER_LABEL = {
-  default: "New default skill",
-  stack: "New skill for your stack",
-};
-
-function sourceLine(entry) {
-  const pinned = entry.pinned ? `  ${PINNED_NOTE}` : "";
-  const path = entry.pinned ? `  path ${entry.path}` : "";
-  const tree = [entry.commit, entry.path].filter(Boolean).join("/");
-  return `${OFFER_LABEL[entry.kind]}: ${entry.name}  ${entry.repo}@${entry.commit.slice(0, 8)}  license ${entry.license}${path}  https://github.com/${entry.repo}/tree/${tree}${pinned}`;
-}
-
-async function offerSkills(
-  session,
-  { kit, trusted, io, fetcher, steps, consent },
-) {
-  const failures = [];
-  for (const entry of pendingOffers({
-    payloadRoot: session.payloadRoot,
-    kit,
-    manifest: session.manifest,
-    trusted,
-    stacks: detectStacks(session.ws, findChildRepos(session.ws)),
-  })) {
-    io.print(sourceLine(entry));
-    const accepted = await io.confirm(
-      `Install ${entry.name} (${entry.license})?`,
-      { explicit: entry.pinned, kind: "skill-offer" },
-    );
-    if (!accepted) continue;
-    if (entry.program?.length > 0) {
-      await resolveProgramConsent(session.ws, entry.name, {
-        ...consent,
-        print: io.print,
-      });
-    }
-    steps.add(1);
-    try {
-      await steps.step(`Installing ${entry.name}`, async () => {
-        const files = await fetcher.fetch({
-          repo: entry.repo,
-          path: entry.path,
-          commit: entry.commit,
-          limits: entry.limits,
-        });
-        installFetched(session, entry, files);
-      });
-    } catch (error) {
-      if (!(error instanceof InstallerError)) throw error;
-      if (NETWORK_CODES.has(error.code)) throw error;
-      failures.push(`${error.message} [${error.code}]`);
-    }
-  }
-  return failures;
-}
-
 async function updateWorkspaceSkills(path, context) {
   const { engineDir, homedir, now, fetcher, io, steps, consent } = context;
-  const session = openSession({ workspace: path, engineDir, homedir, now });
+  const { screen, askLicence, vouched } = context;
+  const session = openSession({
+    workspace: path,
+    engineDir,
+    homedir,
+    now,
+    vouched,
+  });
+  const answering = { ...consent, engineDirs: [session.engineDir] };
   const kit = effectiveKit(session.ws, session.payloadRoot);
   const trusted = isSealed(session.ws, session.manifest.inputs);
   const catalog = loadCatalog(session.payloadRoot, kit, {
@@ -103,6 +59,12 @@ async function updateWorkspaceSkills(path, context) {
     onRetired: retiredNotice(io.print),
   });
   const outcome = { offline: false, failures: [] };
+  const installedSkills = () =>
+    session.manifest
+      .thirdPartyList()
+      .map((item) => item.name)
+      .join();
+  const before = installedSkills();
   const attempt = async (work) => {
     try {
       await work();
@@ -117,36 +79,48 @@ async function updateWorkspaceSkills(path, context) {
       const gated = catalog.find((entry) => entry.name === owned.name);
       if (gated?.program?.length > 0) {
         await resolveProgramConsent(session.ws, owned.name, {
-          ...consent,
+          ...answering,
           print: io.print,
         });
       }
     }
-    await attempt(async () => {
-      const count = await updateSkills(session, {
-        catalog,
-        fetcher,
-        confirm: io.confirm,
-        print: io.print,
-        steps,
-      });
-      if (count > 0) io.print(`Updated ${count} skill(s).`);
-    });
-    if (!outcome.offline) {
+    const phase = {
+      catalog,
+      kit,
+      trusted,
+      fetcher,
+      steps,
+      consent: answering,
+      confirm: io.confirm,
+      print: io.print,
+    };
+    let cancelled = false;
+    const oneByOne = async () => {
       await attempt(async () => {
-        outcome.failures.push(
-          ...(await offerSkills(session, {
-            kit,
-            trusted,
-            io,
-            fetcher,
-            steps,
-            consent,
-          })),
-        );
+        const count = await updateSkills(session, { ...phase, askLicence });
+        if (count > 0) io.print(`Updated ${count} skill(s).`);
       });
-    }
-    retireSuperseded(session, { catalog, print: io.print });
+      if (outcome.offline) return;
+      await attempt(async () => {
+        outcome.failures.push(...(await offerSkills(session, phase)));
+      });
+    };
+    const onScreen = async () => {
+      const result = await runSkillScreen(session, {
+        ...phase,
+        screen,
+        updates: true,
+      });
+      cancelled = result.cancelled;
+      outcome.offline = result.offline;
+      outcome.failures.push(...result.failures);
+      for (const line of result.unreached) io.print(`Note: ${line}`);
+      if (result.updated > 0) io.print(`Updated ${result.updated} skill(s).`);
+    };
+    if (screen === null) await oneByOne();
+    else await attempt(onScreen);
+    if (!cancelled) retireSuperseded(session, { catalog, print: io.print });
+    if (trusted && installedSkills() !== before) applySync(session);
   } finally {
     writeLock(session);
   }
@@ -185,6 +159,48 @@ async function askPermissions(path, context) {
   io.report(session.report);
   if (allow) {
     for (const line of permissionNotes(kit, analysis)) io.print(line);
+  }
+}
+
+async function askStatusLine(path, context) {
+  const { engineDir, homedir, now, io, env, platform } = context;
+  const session = openSession({
+    workspace: path,
+    engineDir,
+    homedir,
+    now,
+    options: { env, platform },
+  });
+  const kit = effectiveKit(session.ws, session.payloadRoot);
+  const choice = await chooseStatusLine({
+    ...context,
+    enabled: kit.harnesses?.claude?.enabled === true,
+    record: statusLineRecord(session.manifest),
+    workspace: session.ws,
+    engine: session.engineRoot,
+    ask: io.confirm,
+    print: io.print,
+  });
+  if (choice === null) return;
+  session.options.statusline = choice;
+  applyStatusLine(session);
+  writeLock(session);
+  if (session.report.changes.length > 0) io.report(session.report);
+}
+
+function hasPlugins(path, { engineDir, homedir, now, vouched }) {
+  try {
+    const session = openSession({
+      workspace: path,
+      engineDir,
+      homedir,
+      now,
+      vouched,
+    });
+    return session.manifest.pluginList().length > 0;
+  } catch (error) {
+    if (!(error instanceof InstallerError)) throw error;
+    return false;
   }
 }
 
@@ -232,6 +248,10 @@ export async function runUpdate({
   io,
   claudeVersion = null,
   force = false,
+  statusline = null,
+  env = {},
+  managedDirs,
+  plugins = async () => {},
 }) {
   const upgrade = await runUpgrade({
     engineHome,
@@ -242,9 +262,11 @@ export async function runUpdate({
     noteDefaults: (path) => !all && path !== workspace,
     claudeVersion,
     force,
+    env,
   });
   io.upgraded(upgrade);
   const engineDir = requireEngine({ engineHome: upgrade.engine, homedir });
+  const screen = interactive && !yes ? (io.screen ?? null) : null;
   let asked = 0;
   let pinnedDeclined = 0;
   const confirm = async (question, { explicit = false, kind } = {}) => {
@@ -260,6 +282,9 @@ export async function runUpdate({
     now,
     fetcher,
     steps,
+    screen,
+    vouched: vouchedHashes(packageRoot),
+    askLicence: interactive && !yes,
     io: { ...io, confirm },
     consent: { allow: allowScripts, yes, ownTerminal, ask: io.confirm },
   };
@@ -273,17 +298,37 @@ export async function runUpdate({
     claudeVersion,
     io: { print: io.print, report: io.report, ask: io.confirm },
   };
+  const statusContext = {
+    engineDir,
+    homedir,
+    now,
+    yes,
+    interactive,
+    platform,
+    env,
+    managedDirs,
+    flag: statusline,
+    io: { print: io.print, report: io.report, confirm: io.confirm },
+  };
   const failures = [];
   let offline = false;
-  for (const path of skillTargets({ upgrade, workspace, all, io })) {
-    await askPermissions(path, permissionsContext);
+  const targets = skillTargets({ upgrade, workspace, all, io });
+  for (const path of targets) {
+    if (screen === null) await askPermissions(path, permissionsContext);
+    await askStatusLine(path, statusContext);
     if (all) io.print(`Skills in ${path}`);
     const outcome = await updateWorkspaceSkills(path, context);
+    if (screen !== null) await askPermissions(path, permissionsContext);
+    if (!all || path === workspace) await plugins(path, upgrade.engine);
     failures.push(...outcome.failures);
     if (outcome.offline) {
       offline = true;
       break;
     }
+  }
+  const others = targets.filter((path) => path !== workspace);
+  if (all && others.some((path) => hasPlugins(path, context))) {
+    io.print(OTHER_PLUGINS_NOTE);
   }
   if (offline) io.print(OFFLINE_NOTE);
   if (asked > 0 && !interactive) io.print(NOT_INTERACTIVE_NOTE);

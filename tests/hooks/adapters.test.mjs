@@ -107,6 +107,15 @@ for (const [name, event, expected] of antigravityCases) {
   });
 }
 
+test("antigravity reads read_url_content as a web tool", () => {
+  const stdin = JSON.stringify({ toolCall: { name: "read_url_content" } });
+  assert.equal(antigravity.normalize(stdin).tool, "web");
+  assert.deepEqual(antigravity.toolsFor(["web"]), [
+    "search_web",
+    "read_url_content",
+  ]);
+});
+
 test("both adapters return null for unparseable stdin", () => {
   for (const adapter of [claude, antigravity]) {
     for (const bad of ["", "not json", "[]", "null", "42"]) {

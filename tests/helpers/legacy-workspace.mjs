@@ -113,7 +113,9 @@ export function hookScriptPaths(world) {
     .flatMap((group) => group.hooks)
     .filter((hook) => hook.command === "node")
     .map((hook) => hook.args[0].replace("${CLAUDE_PROJECT_DIR}/", ""));
-  const antigravity = Object.values(world.json(".agents/hooks.json"))
+  const groups = world.json(".agents/hooks.json");
+  delete groups.helpers;
+  const antigravity = Object.values(groups)
     .flatMap((events) => Object.values(events).flat())
     .flatMap((item) => item.hooks ?? [item])
     .map((hook) => `.agents/${hook.command.split(" ")[1].slice(2)}`);

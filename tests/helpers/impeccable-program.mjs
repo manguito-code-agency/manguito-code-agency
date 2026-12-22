@@ -1,10 +1,10 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeConsent } from "../../payload/core/lib/state/program-consent.mjs";
 import {
   catalogEntry,
   catalogFiles,
   fakeFetcher,
+  recordAnswer,
   repoRoot,
   writeExpoApp,
 } from "./mca-fixture.mjs";
@@ -34,7 +34,7 @@ export const impeccableFetcher = (note = "v1") =>
 export async function installImpeccable(world, answer) {
   writeExpoApp(world.box);
   await world.mca(["init", "--yes", "--no-third-party"]);
-  if (answer !== null) writeConsent(world.ws, answer);
+  if (answer !== null) recordAnswer(world, answer);
   return world.mca(["update", "--yes"], { fetcher: impeccableFetcher() });
 }
 

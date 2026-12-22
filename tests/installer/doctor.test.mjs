@@ -16,9 +16,9 @@ import {
   makeWorld,
   stackSkillNames,
   writeWebRepo,
+  recordAnswer,
 } from "../helpers/mca-fixture.mjs";
 import { installImpeccable } from "../helpers/impeccable-program.mjs";
-import { writeConsent } from "../../payload/core/lib/state/program-consent.mjs";
 import { unanswer, writePnpmRepo } from "../helpers/allow-rules.mjs";
 import { posixOnly, escapeRegExp } from "../helpers/platform.mjs";
 
@@ -60,6 +60,7 @@ test("a fresh install is healthy", async () => {
     "connectors",
     "registry",
     "workspace-version",
+    "report-pdf",
   ]) {
     assert.equal(result.check(id).status, "OK", id);
   }
@@ -73,7 +74,7 @@ test("status summarizes engine, version, harnesses, connectors, links and skills
   assert.match(result.out, /\(up to date\)/);
   assert.match(result.out, /Harnesses enabled: claude, antigravity/);
   assert.match(result.out, /Connectors: chrome-devtools: off/);
-  assert.match(result.out, /Links and copies: 47/);
+  assert.match(result.out, /Links and copies: 59/);
   assert.match(result.out, /Third-party skills: none/);
   assert.match(result.out, /Registered: yes/);
 });
@@ -505,7 +506,7 @@ const programCases = [
     "warns when the program is present without consent",
     async () => {
       await installImpeccable(world, "allowed");
-      writeConsent(world.ws, "refused");
+      recordAnswer(world, "refused");
     },
     "WARN",
     /installed but consent is not allowed; run mca update to remove it/,
@@ -514,7 +515,7 @@ const programCases = [
     "warns when consent is allowed and the program is missing",
     async () => {
       await installImpeccable(world, null);
-      writeConsent(world.ws, "allowed");
+      recordAnswer(world, "allowed");
     },
     "WARN",
     /allowed but its program is not installed; run mca update/,

@@ -52,3 +52,20 @@ export function isShippedConnector(item) {
       JSON.stringify(known.args) === JSON.stringify(item.args),
   );
 }
+
+function transport(item, harness) {
+  if (item.type === "http") {
+    return harness === "antigravity"
+      ? { serverUrl: item.url }
+      : { type: "http", url: item.url };
+  }
+  const env = item.env === undefined ? {} : { env: item.env };
+  return { command: item.command, args: item.args ?? [], ...env };
+}
+
+export function serverConfig(item, harness) {
+  const config = transport(item, harness);
+  return harness === "antigravity" && item.deny !== undefined
+    ? { ...config, disabledTools: item.deny }
+    : config;
+}

@@ -6,9 +6,10 @@ import {
   parseWrapper,
   programName,
 } from "../../payload/core/lib/hooks/wrappers.mjs";
-import { quoteSingle } from "../../scripts/guard-differential.mjs";
+import { quoteSingle } from "../../payload/core/lib/guard-check/generate.mjs";
 import { guardDriver, makeHookWorld } from "../helpers/hooks-fixture.mjs";
 import {
+  defineRows,
   harnessesFor,
   payloadsFor,
   psQuote,
@@ -88,6 +89,58 @@ const DENIED_SHAPES = [
   ["an unknown long sudo option", prefixed("sudo --frobnicate")],
   ["an unknown env option", prefixed("env -Z")],
   ["an unknown nohup option", prefixed("nohup -x")],
+  ["nice -n", prefixed("nice -n 5")],
+  ["nice -n with an attached value", prefixed("nice -n10")],
+  ["nice with a legacy number", prefixed("nice -5")],
+  ["nice with a legacy double-dash number", prefixed("nice --5")],
+  ["nice --adjustment=", prefixed("nice --adjustment=5")],
+  ["nice --adjustment value", prefixed("nice --adjustment 5")],
+  ["nice with no option", prefixed("nice")],
+  ["an absolute nice", prefixed("/usr/bin/nice -n 5")],
+  ["timeout", prefixed("timeout 5")],
+  ["timeout with a unit", prefixed("timeout 5s")],
+  ["timeout -s", prefixed("timeout -s KILL 5")],
+  ["timeout --kill-after=", prefixed("timeout --kill-after=3 5")],
+  ["timeout with every flag", prefixed("timeout --foreground -v -p -k 1 5")],
+  ["timeout --", prefixed("timeout -- 5")],
+  ["stdbuf -oL", prefixed("stdbuf -oL")],
+  ["stdbuf with separate values", prefixed("stdbuf -i0 -o L -e 0")],
+  ["stdbuf --output=", prefixed("stdbuf --output=L")],
+  ["ionice -c", prefixed("ionice -c 3")],
+  ["ionice with a level", prefixed("ionice -c2 -n7 -t")],
+  ["ionice --class", prefixed("ionice --class 3")],
+  ["chrt", prefixed("chrt -f 50")],
+  ["chrt --rr", prefixed("chrt --rr 10")],
+  ["chrt with deadline values", prefixed("chrt -d -T 1 -P 2 -D 3 0")],
+  ["taskset with a mask", prefixed("taskset 0x3")],
+  ["taskset -c", prefixed("taskset -c 0-1")],
+  ["flock", prefixed(`flock ${ws}/lock`)],
+  ["flock with options", prefixed(`flock -w 5 -n -E 9 ${ws}/lock`)],
+  ["flock with options after the file", prefixed(`flock ${ws}/lock -n --`)],
+  ["flock -c after the file", (p) => `flock ${ws}/lock -c ${quoteSingle(p)}`],
+  ["flock -c before the file", (p) => `flock -c ${quoteSingle(p)} ${ws}/lock`],
+  ["flock --command=", SPLIT(`flock ${ws}/lock --command=`)],
+  ["caffeinate -i", prefixed("caffeinate -i")],
+  ["caffeinate with a timeout", prefixed("caffeinate -dimsu -t 60 -w 1")],
+  ["unbuffer", prefixed("unbuffer")],
+  ["unbuffer -p", prefixed("unbuffer -p")],
+  ["watch", prefixed("watch")],
+  ["watch with options", prefixed("watch -n 5 -d -t")],
+  [
+    "watch with long options",
+    prefixed("watch --interval=5 --differences=permanent"),
+  ],
+  ["watch with a quoted command line", (p) => `watch ${quoteSingle(p)}`],
+  ["watch -x", prefixed("watch -x")],
+  ["xargs", prefixed("xargs -0 -n 1 -P 4 -I{} -r")],
+  ["xargs with an attached optional value", prefixed("xargs -i{} -t")],
+  ["xargs --", prefixed("xargs --")],
+  [
+    "every new wrapper stacked",
+    prefixed(
+      "nice -n 5 timeout 5 stdbuf -oL ionice -c 3 caffeinate -i unbuffer",
+    ),
+  ],
   ["a wrapper after a leading redirect", prefixed(">/dev/null sudo -u root")],
   [
     "a wrapper after an assignment and a redirect",
@@ -148,6 +201,59 @@ const HARMLESS = [
   ["an unknown env option before a harmless command", "env -Z ls", "ask"],
   ["an unknown nohup option", "nohup -x ls", "ask"],
   ["an ambiguous long option", "sudo --c ls", "ask"],
+  ["nice -n", "nice -n 5 ls", "pass"],
+  ["nice with a legacy number", "nice -5 pnpm test", "pass"],
+  ["nice --adjustment=", "nice --adjustment=5 ls", "pass"],
+  ["nice alone", "nice", "pass"],
+  ["nice --version", "nice --version", "pass"],
+  ["timeout", "timeout 5 pnpm test", "pass"],
+  ["timeout with its options", "timeout -s KILL -k 3 10s ls", "pass"],
+  ["timeout --help", "timeout --help", "pass"],
+  ["timeout with only a duration", "timeout 5", "pass"],
+  ["stdbuf", "stdbuf -oL ls", "pass"],
+  ["ionice", "ionice -c 3 ls", "pass"],
+  ["ionice on a process", "ionice -p 1234", "pass"],
+  ["chrt", "chrt -f 50 ls", "pass"],
+  ["chrt on a process", "chrt -p 1234", "pass"],
+  ["chrt -m", "chrt -m", "pass"],
+  ["taskset", "taskset -c 0 ls", "pass"],
+  ["taskset on a process", "taskset -cp 0 1234", "pass"],
+  ["flock", "flock lock ls", "pass"],
+  ["flock -c", "flock lock -c 'ls -la'", "pass"],
+  ["flock on a descriptor", "flock -n 9", "pass"],
+  ["caffeinate", "caffeinate -i pnpm build", "pass"],
+  ["caffeinate with only a timeout", "caffeinate -t 5", "pass"],
+  ["unbuffer", "unbuffer ls", "pass"],
+  ["watch", "watch -n 5 ls", "pass"],
+  ["watch with a quoted command line", "watch 'ls -la | wc -l'", "pass"],
+  ["watch -d", "watch -d ls", "pass"],
+  ["xargs with a harmless command", "find . -name x | xargs grep y", "pass"],
+  ["xargs alone", "xargs", "pass"],
+  ["xargs with its options", "xargs -0 -n 1 -P 4 echo", "pass"],
+  ["xargs sed without in-place", "xargs sed s/a/b/", "pass"],
+  ["an unknown nice option", "nice -Z ls", "ask"],
+  ["an unknown timeout option", "timeout -Z 5 ls", "ask"],
+  ["an unknown stdbuf option", "stdbuf -Z ls", "ask"],
+  ["an unknown ionice option", "ionice -Z ls", "ask"],
+  ["an unknown chrt option", "chrt -Z 5 ls", "ask"],
+  ["an unknown taskset option", "taskset -Z 1 ls", "ask"],
+  ["an unknown flock option", "flock -Z lock ls", "ask"],
+  ["an unknown caffeinate option", "caffeinate -Z ls", "ask"],
+  ["an unknown unbuffer option", "unbuffer -Z ls", "ask"],
+  ["an unknown watch option", "watch -Z ls", "ask"],
+  ["an unknown xargs option", "xargs -Z ls", "ask"],
+  ["xargs feeding rm", "xargs rm -rf", "ask"],
+  ["xargs feeding rm by a replace string", "xargs -I{} rm {}", "ask"],
+  ["xargs feeding rm by an attached replace string", "xargs -i{} rm {}", "ask"],
+  ["xargs feeding cp", "xargs -I{} cp {} out", "ask"],
+  ["xargs feeding touch", "xargs touch", "ask"],
+  ["xargs feeding mv", "xargs mv -t out", "ask"],
+  ["xargs feeding an in-place sed", "xargs sed -i s/a/b/", "ask"],
+  ["xargs feeding rm through nice", "xargs nice -n 5 rm", "ask"],
+  ["xargs feeding rm through timeout", "xargs timeout 5 rm", "ask"],
+  ["xargs feeding rm through sudo", "xargs sudo -n rm", "ask"],
+  ["xargs behind nice", "nice xargs rm", "ask"],
+  ["xargs behind find", "find . | xargs -0 -n1 touch", "ask"],
 ];
 
 describe("everyday wrapper commands keep their verdict", () => {
@@ -276,7 +382,14 @@ describe("env -S asks when its value needs the splitter's own rules", () => {
 });
 
 describe("a block wins over an ask from a wrapper", () => {
-  const ASKING = ["sudo -Z ls", "env -Z ls", "nohup -x ls", "sudo -Z"];
+  const ASKING = [
+    "sudo -Z ls",
+    "env -Z ls",
+    "nohup -x ls",
+    "sudo -Z",
+    "nice -Z ls",
+    "xargs rm",
+  ];
   for (const asking of ASKING) {
     for (const [payloadName, payload] of PAYLOADS) {
       for (const [harness, run] of HARNESSES) {
@@ -292,6 +405,25 @@ describe("a block wins over an ask from a wrapper", () => {
       }
     }
   }
+});
+
+describe("xargs judges its command with arguments it cannot see", () => {
+  const kit = `${ws}/.agents/kit.json`;
+  const ROWS = [
+    ["rm of a protected path", "xargs rm -rf ~", "deny"],
+    ["rm of the root", "xargs -0 rm -rf /", "deny"],
+    ["a force push", "xargs git push -f origin main", "deny"],
+    ["a kit write", `xargs touch ${kit}`, "deny"],
+    ["a kit write through a replace string", `xargs -I{} cp {} ${kit}`, "deny"],
+    [
+      "a delete through nice and timeout",
+      "xargs nice timeout 5 rm -rf ~",
+      "deny",
+    ],
+    ["a delete after a pipe", "ls | xargs -0 rm -rf ~", "deny"],
+    ["a delete after an ask", "xargs rm; rm -rf ~", "deny"],
+  ];
+  defineRows(HARNESSES, ROWS);
 });
 
 describe("PowerShell calling a wrapper reads it as the shell would", () => {
@@ -312,6 +444,16 @@ describe("PowerShell calling a wrapper reads it as the shell would", () => {
     ["a harmless wrapper", "sudo -u root ls", "pass"],
     ["an unknown option before a harmless command", "sudo -Z ls", "ask"],
     ["sixty stacked wrappers", `${"sudo -n ".repeat(60)}rm -rf ~`, "deny"],
+    ["nice around a delete", "nice -n 5 rm -rf ~", "deny"],
+    [
+      "timeout around a force push",
+      "timeout 5 git push -f origin main",
+      "deny",
+    ],
+    ["flock -c around a delete", `flock ${ws}/lock -c 'rm -rf ~'`, "deny"],
+    ["watch around a delete", "watch 'rm -rf ~'", "deny"],
+    ["xargs feeding a delete", "xargs rm -rf", "ask"],
+    ["a harmless timeout", "timeout 5 ls", "pass"],
   ];
   for (const [name, command, expected] of ROWS) {
     test(name, () => {
@@ -333,6 +475,7 @@ describe("the wrapper reader", () => {
           writes: parsed.writes,
           runs: parsed.runs,
           unknown: parsed.unknown,
+          asks: parsed.asks,
         };
   };
   const base = {
@@ -342,7 +485,14 @@ describe("the wrapper reader", () => {
     writes: [],
     runs: true,
     unknown: false,
+    asks: [],
   };
+  const unknownAsk = (name, option) => [
+    `Guard: ${name} was given an option the guard does not know (${option}). Confirm it by hand.`,
+  ];
+  const xargsAsk = (name) => [
+    `Guard: xargs gives ${name} arguments the guard cannot see. Confirm it by hand.`,
+  ];
   const ROWS = [
     ["not a wrapper", ["ls", "-la"], null],
     ["sudo -u", ["sudo", "-u", "root", "ls"], { ...base, rest: ["ls"] }],
@@ -399,12 +549,12 @@ describe("the wrapper reader", () => {
     [
       "sudo ambiguous long option",
       ["sudo", "--c", "ls"],
-      { ...base, rest: ["ls"], unknown: true },
+      { ...base, rest: ["ls"], unknown: true, asks: unknownAsk("sudo", "--c") },
     ],
     [
       "sudo unknown option",
       ["sudo", "-Z", "ls"],
-      { ...base, rest: ["ls"], unknown: true },
+      { ...base, rest: ["ls"], unknown: true, asks: unknownAsk("sudo", "-Z") },
     ],
     ["command -p", ["command", "-p", "ls"], { ...base, rest: ["ls"] }],
     ["command -v", ["command", "-v", "rm"], { ...base, runs: false }],
@@ -474,9 +624,119 @@ describe("the wrapper reader", () => {
     [
       "nohup unknown option",
       ["nohup", "-x", "ls"],
-      { ...base, rest: ["ls"], unknown: true },
+      { ...base, rest: ["ls"], unknown: true, asks: unknownAsk("nohup", "-x") },
     ],
     ["a missing value", ["sudo", "-u"], { ...base }],
+    ["nice -n", ["nice", "-n", "5", "ls"], { ...base, rest: ["ls"] }],
+    ["nice -n attached", ["nice", "-n5", "ls"], { ...base, rest: ["ls"] }],
+    ["nice with a number", ["nice", "-10", "ls"], { ...base, rest: ["ls"] }],
+    [
+      "nice with a double-dash number",
+      ["nice", "--10", "ls"],
+      { ...base, rest: ["ls"] },
+    ],
+    [
+      "nice --adjustment=",
+      ["nice", "--adjustment=5", "ls"],
+      { ...base, rest: ["ls"] },
+    ],
+    [
+      "nice with an unknown option",
+      ["nice", "-Z", "ls"],
+      {
+        ...base,
+        rest: ["ls"],
+        unknown: true,
+        asks: unknownAsk("nice", "-Z"),
+      },
+    ],
+    ["timeout", ["timeout", "5", "ls"], { ...base, rest: ["ls"] }],
+    [
+      "timeout with options",
+      ["timeout", "-s", "KILL", "-k", "3", "--foreground", "5", "ls"],
+      { ...base, rest: ["ls"] },
+    ],
+    [
+      "timeout after --",
+      ["timeout", "--", "5", "ls"],
+      { ...base, rest: ["ls"] },
+    ],
+    ["timeout --help", ["timeout", "--help"], { ...base, runs: false }],
+    ["stdbuf", ["stdbuf", "-oL", "-e", "0", "ls"], { ...base, rest: ["ls"] }],
+    ["ionice", ["ionice", "-c", "3", "-n7", "ls"], { ...base, rest: ["ls"] }],
+    ["chrt", ["chrt", "-f", "50", "ls"], { ...base, rest: ["ls"] }],
+    ["chrt -m", ["chrt", "-m"], { ...base, runs: false }],
+    ["taskset", ["taskset", "-c", "0", "ls"], { ...base, rest: ["ls"] }],
+    ["flock", ["flock", "-n", "f", "ls"], { ...base, rest: ["ls"] }],
+    [
+      "flock options after the file",
+      ["flock", "f", "-n", "ls"],
+      { ...base, rest: ["ls"] },
+    ],
+    [
+      "flock -c after the file",
+      ["flock", "f", "-c", "a b"],
+      { ...base, nested: ["a b"] },
+    ],
+    [
+      "flock -c before the file",
+      ["flock", "-c", "a b", "f"],
+      { ...base, nested: ["a b"] },
+    ],
+    [
+      "flock --command=",
+      ["flock", "f", "--command=a b"],
+      { ...base, nested: ["a b"] },
+    ],
+    [
+      "caffeinate",
+      ["caffeinate", "-i", "-t", "5", "ls"],
+      { ...base, rest: ["ls"] },
+    ],
+    ["unbuffer", ["unbuffer", "-p", "ls"], { ...base, rest: ["ls"] }],
+    ["watch", ["watch", "-n", "5", "-d", "ls"], { ...base, rest: ["ls"] }],
+    [
+      "watch with a spaced word",
+      ["watch", "a b"],
+      { ...base, rest: ["a b"], nested: ["a b"] },
+    ],
+    [
+      "watch --differences=",
+      ["watch", "--differences=permanent", "ls"],
+      { ...base, rest: ["ls"] },
+    ],
+    [
+      "xargs options",
+      ["xargs", "-0", "-n", "1", "-I{}", "-P", "4", "ls"],
+      { ...base, rest: ["ls"] },
+    ],
+    [
+      "xargs with an attached optional value",
+      ["xargs", "-i{}", "-t", "ls"],
+      { ...base, rest: ["ls"] },
+    ],
+    ["xargs after --", ["xargs", "--", "ls"], { ...base, rest: ["ls"] }],
+    ["xargs alone", ["xargs"], { ...base }],
+    [
+      "xargs feeding rm",
+      ["xargs", "rm"],
+      { ...base, rest: ["rm"], asks: xargsAsk("rm") },
+    ],
+    [
+      "xargs feeding rm through nice",
+      ["xargs", "nice", "-n", "5", "rm"],
+      { ...base, rest: ["nice", "-n", "5", "rm"], asks: xargsAsk("rm") },
+    ],
+    [
+      "xargs feeding an in-place sed",
+      ["xargs", "sed", "-i", "s/a/b/"],
+      { ...base, rest: ["sed", "-i", "s/a/b/"], asks: xargsAsk("sed") },
+    ],
+    [
+      "xargs feeding a plain sed",
+      ["xargs", "sed", "s/a/b/"],
+      { ...base, rest: ["sed", "s/a/b/"] },
+    ],
   ];
   for (const [name, tokens, expected] of ROWS) {
     test(name, () => {
@@ -522,6 +782,7 @@ describe("the wrapper reader", () => {
       "chdir",
       "split",
       "output",
+      "command",
     ]);
     for (const row of Object.values(WRAPPERS)) {
       for (const [option, kind] of Object.entries(row.options)) {
@@ -626,6 +887,30 @@ describe("new scans stay linear", () => {
       (size) => () => stripReadings(Array(size / 2).fill("sudo"), "/w"),
     ],
     [
+      "a long chain of xargs",
+      (size) => () => stripReadings(Array(size / 2).fill("xargs"), "/w"),
+    ],
+    [
+      "a long chain of xargs and nice",
+      (size) => () =>
+        stripReadings(
+          [...Array(size / 4).fill("xargs"), ...Array(size / 4).fill("nice")],
+          "/w",
+        ),
+    ],
+    [
+      "many xargs options",
+      wrapper("xargs", (size) => [...Array(size / 2).fill("-t"), "rm"]),
+    ],
+    [
+      "many flock options after the file",
+      wrapper("flock", (size) => ["f", ...Array(size / 2).fill("-n"), "ls"]),
+    ],
+    [
+      "a long watch command line",
+      wrapper("watch", (size) => ["a ".repeat(size / 2)]),
+    ],
+    [
       "a long chain of mixed wrappers",
       (size) => () =>
         stripReadings(
@@ -670,6 +955,14 @@ describe("spawned hook", () => {
     ["an unknown option before a payload", "sudo -Z x; rm -rf ~", "deny"],
     ["an unknown option before a harmless command", "sudo -Z ls", "ask"],
     ["sudoedit onto a kit file", `sudoedit ${kit}`, "deny"],
+    ["nice -n around a home delete", "nice -n 5 rm -rf ~", "deny"],
+    [
+      "timeout around a force push",
+      "timeout 5 git push -f origin main",
+      "deny",
+    ],
+    ["flock -c around a delete", `flock ${ws}/lock -c 'rm -rf ~'`, "deny"],
+    ["xargs feeding a delete", "xargs rm -rf", "ask"],
     [
       "env -S with an escaped separator",
       String.raw`env -S 'rm\_-rf\_${"$"}{HOME}'`,

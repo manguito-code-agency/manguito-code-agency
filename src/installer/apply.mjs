@@ -4,6 +4,7 @@ import {
   lstatSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
 } from "node:fs";
 import { homedir as osHomedir } from "node:os";
@@ -11,6 +12,7 @@ import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createBackups, moveAside } from "./backup.mjs";
 import { createConfinement, InstallerError } from "./confine.mjs";
+import { isInside } from "../../payload/core/lib/hooks/paths.mjs";
 import { findChildRepos } from "./detect.mjs";
 import {
   assertCurrentVouched,
@@ -21,6 +23,7 @@ import {
   vouchedHashes,
 } from "./engine.mjs";
 import {
+  getPath,
   isEmptyObject,
   manualSnippet,
   parseJsonObject,
@@ -31,6 +34,7 @@ import { readLockKey } from "../../payload/core/lib/lock-verify.mjs";
 import {
   CORE_REL,
   assertCoreOwned,
+  foreignDetail,
   classifyLink,
   copyTree,
   inspectSpecs,
@@ -58,19 +62,30 @@ import {
   workspaceEngineHome,
 } from "./manifest.mjs";
 import { migrateKitConfig } from "./kit-migrate.mjs";
+import { syncStatusLine } from "./statusline.mjs";
 import { removeJsonKey } from "./json-text.mjs";
 import { plainSteps } from "./steps.mjs";
 import { extractBlock } from "./md-block.mjs";
+import { ruleMarks } from "./plugin-unwire.mjs";
 import { retireRenamed } from "./rename-migration.mjs";
-import { hashInput, isSealed, readFolderInputs } from "./surface.mjs";
+import {
+  hashInput,
+  isSealed,
+  readFolderInputs,
+  unsealedInputs,
+} from "./surface.mjs";
 import {
   configDocuments,
   hookScripts,
+  antigravityHooksRel,
   isEmptyDocument,
+  isKitOnlyHooks,
+  withoutHelpers,
   mergeDocument,
 } from "./config.mjs";
 import { readConnectors } from "../../payload/core/lib/compiler/settings/connectors.mjs";
 import { planSync } from "../../payload/core/lib/compiler/sync.mjs";
+import { compilePlugins } from "../../payload/core/lib/plugins/compile.mjs";
 import { parseFrontmatter } from "../../payload/core/lib/frontmatter.mjs";
 import { generatedBy } from "../../payload/core/lib/compiler/targets/shared.mjs";
 import { renameRetry } from "../../payload/core/lib/fs-retry.mjs";
@@ -86,6 +101,12 @@ export function createReport() {
     attention: false,
     change(action, path, detail) {
       report.changes.push({ action, path, detail });
+    },
+    changeOnce(action, path, detail) {
+      const listed = report.changes.find((item) => item.path === path);
+      if (listed === undefined) return report.change(action, path, detail);
+      if (listed.action !== "create") listed.action = action;
+      listed.detail = detail ?? listed.detail;
     },
     skip(path, reason, refused = false) {
       report.skipped.push({ path, reason });
@@ -331,7 +352,7 @@ function applyLink(session, item, blocked) {
     return;
   }
   if (item.state === "foreign") {
-    report.skip(item.rel, "exists and is not a kit link; left alone", true);
+    report.skip(item.rel, foreignDetail(item.rel), true);
     blocked.add(item.rel);
     return;
   }
@@ -370,9 +391,15 @@ function isFile(abs) {
   return statSync(abs, { throwIfNoEntry: false })?.isFile() === true;
 }
 
+function runsFromCore(ws, rel) {
+  const script = join(ws, rel);
+  if (!isFile(script)) return false;
+  return isInside(realpathSync(script), realpathSync(join(ws, CORE_REL)));
+}
+
 function missingHookScripts(session) {
   return hookScripts(sessionKit(session)).filter(
-    (rel) => !isFile(join(session.ws, rel)),
+    (rel) => !runsFromCore(session.ws, rel),
   );
 }
 
@@ -506,7 +533,15 @@ function runSync(session) {
   const run = spawnSync(
     process.execPath,
     [script, "sync", "--workspace", session.ws],
-    { encoding: "utf8", cwd: session.ws },
+    {
+      encoding: "utf8",
+      cwd: session.ws,
+      env: {
+        ...process.env,
+        HOME: session.homedir,
+        USERPROFILE: session.homedir,
+      },
+    },
   );
   const lines = run.stdout.split("\n").filter(Boolean);
   if (!lines.some((line) => line.startsWith("AGENTS.md block:"))) {
@@ -517,6 +552,9 @@ function runSync(session) {
   }
   return {
     written: lines.filter((l) => l.startsWith("wrote ")).map((l) => l.slice(6)),
+    removed: lines
+      .filter((l) => l.startsWith("removed "))
+      .map((l) => l.slice(8)),
     skipped: lines
       .filter((l) => l.startsWith("skipped "))
       .map((l) => {
@@ -535,19 +573,85 @@ export function isGeneratedText(text) {
   }
 }
 
+function lockedNow({ manifest }) {
+  return { plugins: manifest.pluginList(), entries: manifest.list() };
+}
+
+function ownedBy({ plugin }) {
+  return plugin === undefined ? {} : { plugin };
+}
+
+function journalPluginOutputs(session, planned) {
+  for (const file of planned) {
+    if (file.plugin === undefined || file.skip) continue;
+    if (session.manifest.get(file.path)) continue;
+    session.manifest.upsert({
+      path: file.path,
+      mode: "created",
+      sha256: sha256(file.content),
+      plugin: file.plugin,
+    });
+  }
+}
+
+function retirePluginOutputs(session, outputs) {
+  const { ws, manifest, locked, report } = session;
+  for (const entry of manifest.list()) {
+    if (entry.plugin === undefined || outputs.has(entry.path)) continue;
+    if (existsSync(join(ws, entry.path))) {
+      const bytes = readFileSync(locked.check(entry.path));
+      if (sha256(bytes) === entry.sha256) {
+        locked.remove(entry.path);
+        report.change("remove", entry.path);
+      } else {
+        moveAside(session, entry.path);
+      }
+      pruneEmpty(session, entry.path);
+    }
+    manifest.remove(entry.path);
+  }
+}
+
+function recordSkillFiles(session, planned) {
+  for (const file of planned) {
+    if (file.kind !== "plugin" || file.skip) continue;
+    const abs = join(session.ws, file.path);
+    if (!existsSync(abs) || !readFileSync(abs).equals(file.content)) continue;
+    session.manifest.upsert({
+      path: file.path,
+      mode: "created",
+      sha256: sha256(file.content),
+      plugin: file.plugin,
+    });
+  }
+}
+
+function rulesWritten({ file, block, previous, rules }) {
+  if (file.path !== "AGENTS.md") return undefined;
+  const lf = (text) => text.replaceAll("\r\n", "\n");
+  const wrote =
+    !file.skip &&
+    block !== null &&
+    lf(block) === lf(extractBlock(file.content) ?? "");
+  return wrote ? ruleMarks(rules) : previous;
+}
+
 export function applySync(session) {
   const { ws, manifest, locked, report, backups } = session;
   const kit = sessionKit(session);
-  let planned;
+  let plan;
   try {
-    planned = planSync({
+    plan = planSync({
       workspace: ws,
       coreDir: join(session.payloadRoot, "core"),
       kit,
-    }).entries;
+      locked: lockedNow(session),
+      homedir: session.homedir,
+    });
   } catch (error) {
     throw new InstallerError("SYNC_FAILED", error.message);
   }
+  const planned = plan.entries;
   const blocks = planned.filter((file) => file.kind === "block");
   const backupFor = new Map(
     blocks.map((file) => [file.path, backups.ensure(file.path)]),
@@ -568,8 +672,29 @@ export function applySync(session) {
       backup,
     });
   }
+  const helpers = planned.find((file) => file.kind === "helpers" && !file.skip);
+  if (
+    helpers !== undefined &&
+    helpers.content !== helpers.existing &&
+    !manifest.get(helpers.path)
+  ) {
+    journaled.add(helpers.path);
+    const own = isKitOnlyHooks(helpers.existing);
+    const backup = own ? null : backups.ensure(helpers.path);
+    manifest.upsert({
+      path: helpers.path,
+      mode: backup === null ? "created" : "merged",
+      sha256: null,
+      backup,
+    });
+  }
+  journalPluginOutputs(session, planned);
   journalLock(session);
   const result = runSync(session);
+  for (const path of result.removed) {
+    manifest.remove(path);
+    report.change("remove", path);
+  }
   const conflicted = new Set();
   for (const [path, text] of stash) {
     const next = readFileSync(locked.check(path), "utf8");
@@ -590,10 +715,14 @@ export function applySync(session) {
       : "create";
     report.change(verb, path);
   }
+  if (result.written.includes(antigravityHooksRel)) {
+    journaled.delete(antigravityHooksRel);
+  }
   for (const item of result.skipped) {
     report.skip(item.path, item.reason, !item.reason.includes("generated-by"));
   }
-  for (const { path } of planned.filter((file) => file.kind === "agent")) {
+  for (const file of planned.filter((item) => item.kind === "agent")) {
+    const { path } = file;
     if (!existsSync(join(ws, path))) continue;
     const text = readFileSync(join(ws, path), "utf8");
     if (!isGeneratedText(text)) continue;
@@ -602,8 +731,14 @@ export function applySync(session) {
       path,
       mode: "created",
       sha256: conflicted.has(path) && entry ? entry.sha256 : sha256(text),
+      ...ownedBy(file),
     });
   }
+  recordSkillFiles(session, planned);
+  retirePluginOutputs(
+    session,
+    new Set([...planned.map((file) => file.path), ...plan.keep]),
+  );
   for (const file of blocks) {
     const abs = join(ws, file.path);
     if (!existsSync(abs)) continue;
@@ -616,12 +751,20 @@ export function applySync(session) {
     if (block === null) continue;
     const entry = manifest.get(file.path);
     const backup = entry ? entry.backup : backupFor.get(file.path);
+    const edited = conflicted.has(file.path);
+    const digest = edited && entry ? entry.sha256 : sha256(block);
     journaled.delete(file.path);
     manifest.upsert({
       path: file.path,
       mode: entry?.mode ?? (backup === null ? "created" : "merged"),
-      sha256: conflicted.has(file.path) && entry ? entry.sha256 : sha256(block),
+      sha256: digest,
       backup,
+      pluginRules: rulesWritten({
+        file,
+        block: edited ? null : block,
+        previous: entry?.sha256 === digest ? entry.pluginRules : undefined,
+        rules: plan.agentsRules,
+      }),
     });
   }
   for (const path of journaled) manifest.remove(path);
@@ -632,7 +775,59 @@ export function applySync(session) {
   }
 }
 
-export function mergeJsonFile(session, document) {
+function withoutForeign(session, document) {
+  const { rel } = document;
+  if (!document.servers) return document;
+  const abs = join(session.ws, rel);
+  const parsed = existsSync(abs)
+    ? parseJsonObject(readFileSync(abs, "utf8"))
+    : { ok: true, value: {} };
+  if (!parsed.ok) return document;
+  const owned = session.manifest.get(rel)?.keys ?? [];
+  const there = (key) => getPath(parsed.value, key).found;
+  const desired = document.desired.filter(([key]) => {
+    const theirs =
+      document.foreign.has(key) && !owned.includes(key) && there(key);
+    if (theirs) {
+      session.report.skip(
+        rel,
+        `${key} is already there and is not the kit's; left as it is`,
+        true,
+      );
+    }
+    return !theirs;
+  });
+  const kept = document.held
+    .filter((key) => owned.includes(key) && there(key))
+    .map((key) => [key, (current) => current]);
+  return { ...document, desired: [...desired, ...kept] };
+}
+
+function restoreServers(session, { rel, listed }, entry, merged) {
+  const emptied =
+    entry?.mode === "merged" &&
+    entry.backup !== null &&
+    merged.keys.length === 0 &&
+    (entry.keys ?? []).length > 0 &&
+    entry.keys.every((key) => !listed.includes(key));
+  if (!emptied) return false;
+  const backup = session.locked.check(entry.backup);
+  if (!existsSync(backup)) return false;
+  const bytes = readFileSync(backup);
+  const original = parseJsonObject(bytes.toString("utf8"));
+  if (!original.ok || !isDeepStrictEqual(original.value, merged.value)) {
+    return false;
+  }
+  session.confinement.writeFile(rel, bytes);
+  session.locked.remove(entry.backup);
+  pruneEmpty(session, entry.backup);
+  session.manifest.remove(rel);
+  session.report.change("restore", rel, "original content");
+  return true;
+}
+
+export function mergeJsonFile(session, original) {
+  const document = withoutForeign(session, original);
   const { rel } = document;
   const { ws, confinement, manifest, report, backups } = session;
   const abs = join(ws, rel);
@@ -656,7 +851,7 @@ export function mergeJsonFile(session, document) {
     });
     journalLock(session);
     confinement.writeFile(rel, text);
-    report.change("create", rel);
+    report.changeOnce("create", rel);
     manifest.upsert({
       path: rel,
       mode: "created",
@@ -672,12 +867,17 @@ export function mergeJsonFile(session, document) {
   const text = readFileSync(abs, "utf8");
   const parsed = parseJsonObject(text);
   if (!parsed.ok) {
-    report.skip(rel, `not plain JSON (${parsed.reason}); left untouched`);
+    if (!report.skipped.some((item) => item.path === rel)) {
+      report.skip(rel, `not plain JSON (${parsed.reason}); left untouched`);
+    }
     report.snippet(rel, renderJson(mergeDocument({}, document).value));
     return;
   }
   const fresh = mergeDocument({}, document);
-  if (!entry && isDeepStrictEqual(parsed.value, fresh.value)) {
+  if (
+    !entry &&
+    isDeepStrictEqual(withoutHelpers(rel, parsed.value), fresh.value)
+  ) {
     manifest.upsert({
       path: rel,
       mode: "created",
@@ -688,6 +888,9 @@ export function mergeJsonFile(session, document) {
     return;
   }
   const merged = mergeDocument(parsed.value, document, entry ?? {});
+  if (document.servers && restoreServers(session, document, entry, merged)) {
+    return;
+  }
   if (merged.manual.length > 0)
     report.snippet(rel, manualSnippet(merged.manual));
   for (const rule of merged.removed) {
@@ -720,7 +923,7 @@ export function mergeJsonFile(session, document) {
     }
     confinement.writeFile(rel, next);
     digest = sha256(next);
-    report.change("merge", rel, backup ? `backup ${backup}` : undefined);
+    report.changeOnce("merge", rel, backup ? `backup ${backup}` : undefined);
   }
   manifest.upsert({
     path: rel,
@@ -731,6 +934,14 @@ export function mergeJsonFile(session, document) {
     items: merged.items,
     declined: merged.declined,
     backup,
+    target: entry?.target ?? null,
+  });
+}
+
+export function applyStatusLine(session) {
+  syncStatusLine(session, {
+    enabled: sessionKit(session).harnesses?.claude?.enabled === true,
+    journal: () => journalLock(session),
   });
 }
 
@@ -740,12 +951,22 @@ export function applyConfig(session) {
     ? []
     : (session.options.allowRules ?? null);
   const claudeVersion = session.options.claudeVersion ?? null;
-  for (const document of configDocuments(sessionKit(session), {
+  const kit = sessionKit(session);
+  const plugins = compilePlugins({
+    workspace: session.ws,
+    coreDir: join(session.payloadRoot, "core"),
+    kit,
+    locked: lockedNow(session),
+    homedir: session.homedir,
+  });
+  for (const document of configDocuments(kit, {
     allowRules,
     claudeVersion,
+    plugins,
   })) {
     mergeJsonFile(session, document);
   }
+  applyStatusLine(session);
 }
 
 function lockExisted(session) {
@@ -800,8 +1021,11 @@ export function convergeBase(session, seedOptions = {}) {
   for (const [, run] of baseSteps(seedOptions)) run(session);
 }
 
-async function convergeBaseSteps(session, seedOptions, steps) {
+async function convergeBaseSteps(session, seedOptions, steps, installSkills) {
   for (const [label, run] of baseSteps(seedOptions)) {
+    if (run === applySync && installSkills) {
+      await installSkills(session, steps);
+    }
     await steps.step(label, () => run(session));
   }
 }
@@ -823,6 +1047,7 @@ export function setConnector(session, name, enabled) {
   const next = list.map((item) =>
     item.name === name ? { ...item, enabled } : item,
   );
+  assertHookScripts(session);
   if (found.enabled !== enabled || !Array.isArray(config.connectors)) {
     config.connectors = next;
     writeKitConfig(session, config);
@@ -832,6 +1057,19 @@ export function setConnector(session, name, enabled) {
       `connector ${name} ${enabled ? "on" : "off"}`,
     );
   }
+  if (unsealedInputs(session.ws, session.manifest.inputs).unsealed.length) {
+    session.report.notice(
+      "role files were not rewritten: settings in this folder changed since the last mca init",
+    );
+  } else {
+    applySync(session);
+  }
+  applyConfig(session);
+  writeLock(session);
+}
+
+export function activatePlugins(session) {
+  applySync(session);
   applyConfig(session);
   writeLock(session);
 }
@@ -894,8 +1132,12 @@ export async function applyInit({
     vouched: vouchedHashes(packageRoot),
   });
   session.manifest.replaceInputs(inputs);
-  await convergeBaseSteps(session, { engineExplicit, harnessOverride }, steps);
-  if (installSkills) await installSkills(session, steps);
+  await convergeBaseSteps(
+    session,
+    { engineExplicit, harnessOverride },
+    steps,
+    installSkills,
+  );
   await steps.step("Signing the lock and registering the workspace", () => {
     writeLock(session);
     registerWorkspace({

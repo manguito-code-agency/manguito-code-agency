@@ -1,6 +1,6 @@
 ---
 name: mca-review
-description: Review a finished change in at most two rounds. Parallel code, security, motion and checker passes, stable finding IDs, one fix pass, then a round that only confirms the IDs.
+description: Review a finished change in at most two rounds. Parallel code, security, motion, accessibility, copy, SEO and checker passes, stable finding IDs, one fix pass, then a round that only confirms the IDs.
 ---
 
 # Review
@@ -16,6 +16,9 @@ After a builder hands back a change and its related tests pass, before the final
    - A checker click-through of the changed flow (`web-checker` or `device-checker`), only for changes with a screen. Key states only, one capture per round. See `mca-visual-qa`.
    - `security-auditor`, when the change touches auth, money, personal data or access control.
    - `motion-reviewer`, when the change animates anything. See `mca-review-motion`.
+   - `accessibility-auditor`, for a new screen, form or custom control.
+   - `copywriter` in review mode, when copy is added or changed.
+   - `seo-specialist`, for a public web page.
 2. The lead gives every finding an ID `<TOPIC>-<n>` the first time it appears and never renumbers. Record cards in `.agents/state/human-plan/<topic>/FINDINGS.md` (template in `.agents/core/templates/human-plan/FINDINGS.md`).
 3. One fix pass for all findings, by the builder role. Hygiene (comments, casts, duplicated blocks, placement, naming) is fixed in the same pass.
 4. Round 2: the reviewer receives the IDs and the fix diff only, confirms each ID, and reads nothing else. Mark each card fixed with a line saying what works now and how it was proved.

@@ -7,21 +7,27 @@ import {
   assertSpawnedDecision,
 } from "../helpers/spawned-guard.mjs";
 import {
-  GENERATOR_TABLES,
-  HARNESS_PATHS,
-  corpusFile,
-  createJudge,
   extractBase,
-  generateCommands,
-  isWeaker,
-  loadCorpus,
-  repoRoot,
-  replay,
   tagAvailable,
-} from "../../scripts/guard-differential.mjs";
+} from "../../payload/core/lib/guard-check/base.mjs";
+import {
+  CORPUS_BUDGET_BYTES,
+  corpusFile,
+  loadCorpus,
+} from "../../payload/core/lib/guard-check/corpus.mjs";
+import { replay } from "../../payload/core/lib/guard-check/differential.mjs";
+import { generateCommands } from "../../payload/core/lib/guard-check/generate.mjs";
+import {
+  HARNESS_PATHS,
+  createJudge,
+} from "../../payload/core/lib/guard-check/judge.mjs";
+import { GENERATOR_TABLES } from "../../payload/core/lib/guard-check/tables.mjs";
+import {
+  currentRoot,
+  makeGuardWorld,
+} from "../../payload/core/lib/guard-check/world.mjs";
 
 const BASE = "v0.2.1";
-const CORPUS_BUDGET_BYTES = 256 * 1024;
 const corpus = loadCorpus();
 
 describe("committed corpus", () => {
@@ -42,25 +48,6 @@ describe("committed corpus", () => {
     assert.ok(corpus.some((line) => line.includes("{home}")));
     assert.ok(corpus.every((line) => !line.includes("mca-hook-home-")));
   });
-});
-
-describe("verdict order", () => {
-  const rows = [
-    ["deny", "ask", true],
-    ["deny", "pass", true],
-    ["ask", "pass", true],
-    ["deny", "deny", false],
-    ["ask", "ask", false],
-    ["pass", "pass", false],
-    ["ask", "deny", false],
-    ["pass", "ask", false],
-    ["pass", "deny", false],
-  ];
-  for (const [before, after, weaker] of rows) {
-    test(`${before} to ${after} is ${weaker ? "" : "not "}weaker`, () => {
-      assert.equal(isWeaker(before, after), weaker);
-    });
-  }
 });
 
 describe("generator", () => {
@@ -162,10 +149,10 @@ describe(
     let generated;
 
     before(async () => {
-      world = makeHookWorld();
+      world = makeGuardWorld();
       base = extractBase(BASE);
       const judgeBase = await createJudge(base.root, world);
-      const judgeCurrent = await createJudge(repoRoot, world);
+      const judgeCurrent = await createJudge(currentRoot, world);
       result = replay({ commands: corpus, judgeBase, judgeCurrent, world });
       generated = replay({
         commands: generateCommands({ seed: 11, count: 300 }),

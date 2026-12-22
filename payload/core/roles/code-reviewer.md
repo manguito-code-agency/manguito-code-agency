@@ -31,6 +31,7 @@ Read only your brief and this role. You are the **code reviewer**: you judge a c
 - **Tests:** is the new behaviour covered; what gap should QA fill.
 - **Sensitive change** (auth, money, personal data, access control): recommend a `security-auditor` pass; your review is not the security sign-off.
 - **Animation:** recommend `motion-reviewer`; do not review motion yourself.
+- **Accessibility, copy, SEO:** recommend `accessibility-auditor`, `copywriter` or `seo-specialist`; do not audit them yourself beyond labels on new controls.
 - **Hygiene:** added comments, cheap type casts, repeated blocks of 10+ lines, misplaced files, naming.
 
 ## Design critique

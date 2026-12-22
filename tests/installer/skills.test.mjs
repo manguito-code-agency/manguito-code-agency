@@ -34,6 +34,7 @@ import {
   repoRoot,
   snapshotTree,
   writeExpoApp,
+  recordAnswer,
 } from "../helpers/mca-fixture.mjs";
 import { onWindows, posixOnly } from "../helpers/platform.mjs";
 import { scriptedPrompt } from "../helpers/scripted-prompt.mjs";
@@ -48,10 +49,7 @@ import {
   installImpeccable,
   removedCopy,
 } from "../helpers/impeccable-program.mjs";
-import {
-  clearConsent,
-  writeConsent,
-} from "../../payload/core/lib/state/program-consent.mjs";
+import { clearConsent } from "../../payload/core/lib/state/program-consent.mjs";
 import { assertValidLock } from "../../src/installer/lock-guard.mjs";
 
 const catalog = JSON.parse(
@@ -248,11 +246,14 @@ test("only skills whose stack matches are installed (a web repo gets the ui and 
   assert.deepEqual(
     world.lock().thirdParty.map((s) => s.name),
     [
+      "accessibility",
       "animate",
       "animation-performance",
       "apple-design",
       "break-ui",
       "choreograph",
+      "copy-editing",
+      "copywriting",
       "design-taste-frontend",
       "diagram-design",
       "emil-design-eng",
@@ -260,7 +261,11 @@ test("only skills whose stack matches are installed (a web repo gets the ui and 
       "improve-animations",
       "interrupt-ui",
       "review-animations",
+      "schema",
+      "seo",
+      "seo-audit",
       "ui-research",
+      "ux-copy",
     ],
   );
 });
@@ -944,6 +949,40 @@ test("the design skills are never default", () => {
     assert.equal(catalog.find((entry) => entry.name === name).default, false);
 });
 
+const specialistSkills = [
+  "accessibility",
+  "copy-editing",
+  "copywriting",
+  "kb-mobile-accessibility",
+  "schema",
+  "seo",
+  "seo-audit",
+  "ux-copy",
+];
+
+for (const [label, stacks, expected] of [
+  [
+    "web ui",
+    ["ui", "web-ui"],
+    specialistSkills.filter((name) => name !== "kb-mobile-accessibility"),
+  ],
+  ["expo", ["expo", "ui"], ["kb-mobile-accessibility", "ux-copy"]],
+  [
+    "react native",
+    ["react-native", "ui"],
+    ["kb-mobile-accessibility", "ux-copy"],
+  ],
+  ["no ui stack", [], []],
+]) {
+  test(`specialist skills for the shipped catalog: ${label}`, () => {
+    const picked = pickNames({ entries: catalog, stacks });
+    assert.deepEqual(
+      picked.filter((name) => specialistSkills.includes(name)).sort(),
+      expected,
+    );
+  });
+}
+
 const shippedRoot = join(repoRoot, "payload");
 const foreignEntry = {
   name: "sneaky",
@@ -1578,7 +1617,7 @@ for (const [label, answer] of withheldCases) {
 
 test("impeccable program: allow then update installs the scripts with hashes", async () => {
   await installImpeccable(world, null);
-  writeConsent(world.ws, "allowed");
+  recordAnswer(world, "allowed");
   const result = await world.mca(["update", "--yes"], {
     fetcher: impeccableFetcher(),
   });
@@ -1610,7 +1649,7 @@ for (const [label, answer] of removalCases) {
   test(`impeccable program: ${label} then update removes the scripts`, async () => {
     await installImpeccable(world, "allowed");
     if (answer === null) clearConsent(world.ws);
-    else writeConsent(world.ws, answer);
+    else recordAnswer(world, answer);
     const result = await world.mca(["update", "--yes"], {
       fetcher: impeccableFetcher(),
     });
@@ -1630,7 +1669,7 @@ for (const [label, answer] of removalCases) {
 test("impeccable program: refuse then update moves an edited script aside", async () => {
   await installImpeccable(world, "allowed");
   editProgramFile(world);
-  writeConsent(world.ws, "refused");
+  recordAnswer(world, "refused");
   const result = await world.mca(["update", "--yes"], {
     fetcher: impeccableFetcher(),
   });

@@ -57,6 +57,10 @@ export function partitionStates(states, before) {
   return { live, held };
 }
 
+export function skippable(before, state) {
+  return before === "||" && (state.status ?? null) === null;
+}
+
 export function startsList(before) {
   return !CONTINUING.has(before);
 }

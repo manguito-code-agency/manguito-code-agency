@@ -28,6 +28,7 @@ export function claudeSettingsEntries(kit, connectors) {
 }
 
 export const claudeAllowPath = "permissions.allow";
+export const claudeDenyPath = "permissions.deny";
 
 export function claudeSettingsItems(allowRules = []) {
   return [[claudeAllowPath, allowRules]];

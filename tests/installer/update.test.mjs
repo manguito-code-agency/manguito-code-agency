@@ -35,6 +35,7 @@ const SOURCE_LINE = `New default skill: diagram-design  ${DIAGRAM.repo}@${DIAGRA
 const QUESTION = "Install diagram-design (MIT)?";
 const SKILL_FILE = ".agents/skills/diagram-design/SKILL.md";
 const quiet = ["init", "--yes", "--no-third-party"];
+const answered = [...quiet, "--statusline", "off"];
 const TASTE = "design-taste-frontend";
 const TASTE_FILE = `.agents/skills/${TASTE}/SKILL.md`;
 const TASTE_QUESTION = `Install ${TASTE} (MIT)?`;
@@ -716,8 +717,8 @@ describe("the permissions question", () => {
 
 describe("accept all", () => {
   beforeEach(async () => {
-    await world.mca(quiet);
-    answerProgramConsent(world.ws, "refused");
+    await world.mca(answered);
+    answerProgramConsent(world, "refused");
   });
 
   const catalogFiler = () => fakeFetcher({ files: catalogFiles() });
@@ -819,7 +820,7 @@ describe("accept all", () => {
 
   test("an a reaches the next workspace of --all but never the permissions question", async () => {
     const second = world.addWorkspace("ws2");
-    await world.mca([...quiet, "--workspace", second]);
+    await world.mca([...answered, "--workspace", second]);
     await world.mca(["update", "--all", "--yes"], {
       fetcher: catalogFiler(),
     });
@@ -865,9 +866,9 @@ describe("accept all", () => {
           },
         }),
       );
-      const init = await sealed.mca([...quiet, "--trust-kit-json"]);
+      const init = await sealed.mca([...answered, "--trust-kit-json"]);
       assert.equal(init.code, 0, init.err);
-      answerProgramConsent(sealed.ws, "refused");
+      answerProgramConsent(sealed, "refused");
       const prompt = scriptedPrompt(["a", "a"]);
       const result = await sealed.mca(["update"], {
         fetcher: catalogFiler(),

@@ -1,0 +1,23 @@
+[
+  {
+    "full_name": "manguito-code-agency/mca-plugin-notify",
+    "description": "Pings\u001b[31m the owner\u202e",
+    "topics": ["mca-plugin"],
+    "archived": false,
+    "license": { "spdx_id": "MIT" }
+  },
+  {
+    "full_name": "manguito-code-agency/manguito-code-agency",
+    "description": "The kit",
+    "topics": [],
+    "archived": false,
+    "license": { "spdx_id": "MIT" }
+  },
+  {
+    "full_name": "manguito-code-agency/mca-plugin-old",
+    "description": "Retired",
+    "topics": ["mca-plugin"],
+    "archived": true,
+    "license": null
+  }
+]

@@ -5,15 +5,29 @@ import { resolveWorkspace } from "../compiler/workspace.mjs";
 import { checkTarget } from "./check.mjs";
 import { embedImage, EmbedError, InlineError, inlineEmbeds } from "./embed.mjs";
 import { openFile } from "./open.mjs";
+import { chooseBrowser } from "./browsers.mjs";
+import { BrowserError } from "./cdp.mjs";
+import { printOptions, printReport, UsageError } from "./pdf.mjs";
 import { stripUnprintable } from "../printable.mjs";
 import { ReportPathError } from "./paths.mjs";
+import { SafePathError } from "../safe-path.mjs";
 
 export const usage = [
   "mca.mjs report check <file|folder> [--workspace <dir>]",
   "mca.mjs report open <file> [--workspace <dir>]",
   "mca.mjs report embed <image> [--workspace <dir>]",
   "mca.mjs report inline <file> [--workspace <dir>]",
+  "mca.mjs report pdf <page.html> [--paper a4|a3|letter] [--landscape] [--margin <mm>] [--workspace <dir>] [--browser <absolute path>]",
 ].join("\n");
+
+const COMMANDS = ["check", "open", "embed", "inline", "pdf"];
+
+const PDF_OPTIONS = {
+  paper: { type: "string" },
+  landscape: { type: "boolean" },
+  margin: { type: "string" },
+  browser: { type: "string" },
+};
 
 const line = (path, number, rule) =>
   `${stripUnprintable(path)}:${number} ${rule}\n`;
@@ -51,16 +65,24 @@ function report(result, io) {
   return result.failed.length === 0 ? 0 : 1;
 }
 
-async function runOpen(context, io, deps) {
-  const result = verdict({ ...context, kind: "file" });
-  if (result.error !== null || result.failed.length > 0) {
-    return report(result, io);
+function checkedPage(context) {
+  const page = verdict({ ...context, kind: "file" });
+  if (page.error !== null || page.failed.length > 0) {
+    return { failure: page, location: null };
   }
-  const { abs } = result.checked.location;
-  const folder = verdict({ ...context, target: dirname(abs), kind: "folder" });
+  const { location } = page.checked;
+  const target = dirname(location.abs);
+  const folder = verdict({ ...context, target, kind: "folder" });
   if (folder.error !== null || folder.failed.length > 0) {
-    return report(folder, io);
+    return { failure: folder, location: null };
   }
+  return { failure: null, location };
+}
+
+async function runOpen(context, io, deps) {
+  const { failure, location } = checkedPage(context);
+  if (failure !== null) return report(failure, io);
+  const { abs } = location;
   io.write(`${pathToFileURL(abs).href}\n`);
   const opened = await openFile(abs, deps);
   if (opened.error === null) return 0;
@@ -105,27 +127,96 @@ function runInline(context, io) {
   }
 }
 
+function pdfFailure(error, io) {
+  if (error instanceof ReportPathError) {
+    io.writeErr(line(error.rel, 0, error.rule));
+    return 1;
+  }
+  if (error instanceof UsageError) {
+    io.writeErr(`${stripUnprintable(error.message)}\n`);
+    return usageError(io);
+  }
+  if (error instanceof BrowserError || error instanceof SafePathError) {
+    io.writeErr(`${stripUnprintable(error.message)}\n`);
+    return 1;
+  }
+  throw error;
+}
+
+async function runPdf(context, values, io, deps) {
+  try {
+    const options = printOptions(values);
+    const { failure, location } = checkedPage(context);
+    if (failure !== null) return report(failure, io);
+    const { path, refused } = chooseBrowser(values.browser, {
+      ...deps,
+      workspace: context.workspace,
+    });
+    if (refused !== null) {
+      throw new UsageError(`--browser refused: ${refused}`);
+    }
+    const done = await printReport(location, options, {
+      ...deps,
+      browser: path,
+      warn: (text) => io.writeErr(`${text}\n`),
+    });
+    io.write(`${stripUnprintable(done.rel)}: ${done.pages} page(s)\n`);
+    if (done.blocked > 0) {
+      io.writeErr(`blocked ${done.blocked} request(s)\n`);
+    }
+    if (!done.idle) {
+      io.writeErr("page did not go idle in 15 s; printed after a 4 s settle\n");
+    }
+    return 0;
+  } catch (error) {
+    return pdfFailure(error, io);
+  }
+}
+
+function usageError(io) {
+  io.writeErr(`Usage: ${usage.split("\n").join("\n       ")}\n`);
+  return 2;
+}
+
+function parse(argv) {
+  try {
+    return parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: { workspace: { type: "string" }, ...PDF_OPTIONS },
+    });
+  } catch (error) {
+    if (!error.code?.startsWith("ERR_PARSE_ARGS")) throw error;
+    return { problem: error.message };
+  }
+}
+
 export async function runReportCommand(argv, deps = {}) {
   const io = {
     write: deps.write ?? ((text) => process.stdout.write(text)),
     writeErr: deps.writeErr ?? ((text) => process.stderr.write(text)),
   };
   const cwd = deps.cwd ?? process.cwd();
-  const { positionals, values } = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    options: { workspace: { type: "string" } },
-  });
+  const parsed = parse(argv);
+  if (parsed.problem !== undefined) {
+    io.writeErr(`${stripUnprintable(parsed.problem)}\n`);
+    return usageError(io);
+  }
+  const { positionals, values } = parsed;
   const [command, target, ...extra] = positionals;
-  const known = ["check", "open", "embed", "inline"].includes(command);
-  if (!known || target === undefined || extra.length > 0) {
-    io.writeErr(`Usage: ${usage.split("\n").join("\n       ")}\n`);
-    return 2;
+  if (
+    !COMMANDS.includes(command) ||
+    target === undefined ||
+    extra.length > 0 ||
+    (command !== "pdf" && Object.keys(PDF_OPTIONS).some((key) => key in values))
+  ) {
+    return usageError(io);
   }
   const workspace = resolveWorkspace({ workspace: values.workspace, cwd });
   const context = { workspace, cwd, target };
   if (command === "embed") return runEmbed(context, io);
   if (command === "inline") return runInline(context, io);
+  if (command === "pdf") return runPdf(context, values, io, deps);
   if (command === "check") {
     return report(verdict({ ...context, kind: "any" }), io);
   }

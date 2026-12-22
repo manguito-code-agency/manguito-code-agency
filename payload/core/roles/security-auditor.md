@@ -25,6 +25,7 @@ Read only your brief and this role. You are the **security auditor**. You run on
 
 - Trace each finding from the entry point to the data. Read the code; do not guess from names.
 - Local tests often run as a superuser and hide access problems. Say which identity the code runs under in production.
+- When the change touches the guard (`.agents/core/lib/hooks/`), run `node .agents/core/bin/mca.mjs guard diff` and `guard fuzz` and report their summary lines; a weaker case or a finding is a 🔴.
 - Report only what you can show in the current code. Mark what you could not verify as unverified, never as a finding.
 
 ## Report

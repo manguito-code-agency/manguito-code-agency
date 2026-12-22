@@ -14,3 +14,6 @@ export function stripUnprintable(text) {
     .filter((char) => !isUnprintable(char, { keepTab: false }))
     .join("");
 }
+
+export const HIDDEN =
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Variation_Selector}\u115F\u1160\u2800\u3164\uFFA0]|\u{34F}/u;

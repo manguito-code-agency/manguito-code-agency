@@ -5,7 +5,7 @@ import {
   tokenize,
   tokenizeReadings,
 } from "../../payload/core/lib/hooks/shell.mjs";
-import { quoteSingle } from "../../scripts/guard-differential.mjs";
+import { quoteSingle } from "../../payload/core/lib/guard-check/generate.mjs";
 import { guardDriver, makeHookWorld } from "../helpers/hooks-fixture.mjs";
 import {
   BASH_DEVICES,

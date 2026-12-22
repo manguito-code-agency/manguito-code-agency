@@ -4,10 +4,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { combine } from "../../payload/core/lib/hooks/run.mjs";
-import {
-  expandPlaceholders,
-  loadCorpus,
-} from "../../scripts/guard-differential.mjs";
+import { loadCorpus } from "../../payload/core/lib/guard-check/corpus.mjs";
+import { expandPlaceholders } from "../../payload/core/lib/guard-check/judge.mjs";
 import { BASH_PATHS, commitWorld } from "../helpers/commit-gate.mjs";
 import { plantHook } from "../helpers/commit-repo.mjs";
 import { posixOnly } from "../helpers/platform.mjs";
@@ -287,6 +285,16 @@ const askRows = [
   ["bash -c", `bash -c "git commit -m 'bad'"`, /nested inside another command/],
   ["sh -c", `sh -c 'git commit -m bad'`, /nested inside another command/],
   ["xargs", "echo x | xargs git commit -m", /nested inside another command/],
+  [
+    "xargs with a readable message",
+    'echo x | xargs git commit -m "feat: x"',
+    /nested inside another command/,
+  ],
+  [
+    "xargs behind nice with a readable message",
+    'echo x | xargs nice -n 5 git commit -m "feat: x"',
+    /nested inside another command/,
+  ],
   ["cmd /c", 'cmd /c "git commit -m bad"', /nested inside another command/],
   [
     "a command substitution",

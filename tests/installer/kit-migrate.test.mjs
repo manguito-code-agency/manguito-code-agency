@@ -40,8 +40,11 @@ const OLD_READ_ONLY = [
   ".claude/settings.json",
   ".claude/settings.local.json",
 ];
-const NEW_READ_ONLY = OLD_READ_ONLY.map((path) =>
+const RENAMED_READ_ONLY = OLD_READ_ONLY.map((path) =>
   path.replace("/agency-*/", "/mca-*/"),
+);
+const NEW_READ_ONLY = RENAMED_READ_ONLY.flatMap((path) =>
+  path === ".mcp.json" ? [path, ".agents/mcp_config.json"] : [path],
 );
 
 const unitCases = [
@@ -100,6 +103,13 @@ const unitCases = [
     "the 0.2.3 read-only list is renamed to the mca folders",
     { gates: { guard: { readOnlyPaths: OLD_READ_ONLY, noGitInit: ["."] } } },
     { gates: { guard: { readOnlyPaths: NEW_READ_ONLY, noGitInit: ["."] } } },
+    ["gates.guard.readOnlyPaths"],
+    [],
+  ],
+  [
+    "the 0.2.4 read-only list gains the Antigravity connector file",
+    { gates: { guard: { readOnlyPaths: RENAMED_READ_ONLY } } },
+    { gates: { guard: { readOnlyPaths: NEW_READ_ONLY } } },
     ["gates.guard.readOnlyPaths"],
     [],
   ],

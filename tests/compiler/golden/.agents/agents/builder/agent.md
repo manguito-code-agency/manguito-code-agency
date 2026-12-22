@@ -4,7 +4,7 @@ description: "Builds one approved step."
 model: inherit
 mainAgent: false
 subagent: true
-tools: [read_file, write_file, edit_file, run_command, search_web, invoke_subagent, send_message, manage_task]
+tools: [read_file, write_file, edit_file, run_command, search_web, read_url_content, invoke_subagent, send_message, manage_task]
 generated-by: manguito-code-agency
 ---
 

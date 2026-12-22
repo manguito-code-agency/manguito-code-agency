@@ -74,6 +74,7 @@ function syncWorkspace({
   releaseItems = false,
   claudeVersion = null,
   force = false,
+  env,
 }) {
   if (!isValidWorkspace(path, engineDir)) {
     return {
@@ -89,7 +90,7 @@ function syncWorkspace({
       homedir,
       now,
       vouched,
-      options: { releaseItems, claudeVersion, force },
+      options: { releaseItems, claudeVersion, force, env },
     });
     const recordedVersion = session.manifest.engineVersion;
     if (!releaseItems) session.options.allowRules = syncAllowRules(session);
@@ -143,6 +144,7 @@ export async function runUpgrade({
   noteDefaults = () => true,
   claudeVersion = null,
   force = false,
+  env = {},
 }) {
   let result;
   const expected = registeredCount(engineHome, homedir);
@@ -209,6 +211,7 @@ export async function runUpgrade({
         noteDefaults,
         claudeVersion,
         force,
+        env,
         releaseItems: rollback && releasesKitItems(result.to),
       }),
     );

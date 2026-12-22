@@ -1,6 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
+import {
+  cloneDrops,
+  downloadTargets,
+  dropTargets,
+  readFind,
+} from "./drop-targets.mjs";
+import { fedShellAsk } from "./fed-shell.mjs";
 import { cmdScripts } from "./guard-cmd.mjs";
 import {
   ENCODED,
@@ -17,7 +24,12 @@ import {
   shellName,
 } from "./shell-flags.mjs";
 import { readRegularFile } from "./regular-file.mjs";
-import { programName } from "./wrappers.mjs";
+import {
+  DEST_WRITERS,
+  PATH_WRITERS,
+  editsInPlace,
+  programName,
+} from "./wrappers.mjs";
 import { normalizeMsysPath } from "./msys-paths.mjs";
 import {
   MAX_PATH_CHARS,
@@ -28,7 +40,11 @@ import {
   oversizedPaths,
   wildcardBase,
 } from "./paths.mjs";
-import { MAX_COMMAND_LENGTH, extractHeredocs } from "./heredoc.mjs";
+import {
+  MAX_COMMAND_LENGTH,
+  UnreadableBody,
+  extractHeredocs,
+} from "./heredoc.mjs";
 import {
   LEAVES,
   MAX_STATES,
@@ -38,11 +54,14 @@ import {
   mergeStates,
   partitionStates,
   shadowedLeaves,
+  skippable,
   startsList,
   unwound,
 } from "./folder-fork.mjs";
 import { namesKitItem } from "./kit-names.mjs";
+import { variableReadings } from "./variables.mjs";
 import { planStructure } from "./keywords.mjs";
+import { readSubstitutions } from "./substitutions.mjs";
 import {
   Undecidable,
   joinedReadings,
@@ -53,24 +72,14 @@ import {
   stripReadings,
   tokenizeFloor,
   tokenizeReadings,
+  uncommentedReadings,
   trailingParens,
+  withoutRedirects,
 } from "./shell.mjs";
 
 const DROP = /\bdrop\s+(?:database|schema)\b/i;
 const POWERSHELLS = new Set(["powershell", "pwsh"]);
-const PATH_WRITERS = new Set([
-  "rm",
-  "mv",
-  "tee",
-  "touch",
-  "chmod",
-  "chown",
-  "truncate",
-  "unlink",
-  "rmdir",
-]);
 const REMOVE_ONLY = new Set(["rm", "rmdir", "unlink"]);
-const DEST_WRITERS = new Set(["cp", "install", "rsync", "ln"]);
 const GIT_VALUE_FLAGS = new Set([
   "-c",
   "--namespace",
@@ -96,6 +105,8 @@ const UPWARD_PARTS = new Set(["", ".", ".."]);
 const KIT_CLI_ASK =
   "Guard: this runs a kit CLI (mca.mjs) that is not the workspace's own kit copy. Confirm it by hand.";
 const MAX_DEPTH = 3;
+const SUBSTITUTION_STAGE = 1;
+const FIND_STAGE = 2;
 const TOO_DEEP =
   "Guard: shells nested this deeply cannot be checked safely. Confirm it by hand.";
 const MAX_RAW_COMMAND_LENGTH = 262144;
@@ -120,6 +131,22 @@ const LOST_FOLDER =
   "Guard: this command changes a kit file or folder by a relative path, and the guard cannot tell which folder it runs in. Confirm it by hand.";
 const REARRANGED_ARGUMENTS =
   "Guard: a shell function here shifts or reshapes its arguments before running them, so the guard cannot tell what it runs. Confirm it by hand.";
+const unnamedDrop = (folder) =>
+  `Guard: this writes files the guard cannot name into a kit folder (${folder}). Confirm it by hand.`;
+const UNREADABLE_HEREDOC =
+  "Guard: a heredoc runs a command from its text ($( ), backticks or $[ ]) that the guard cannot read. Confirm it by hand, or quote the heredoc word (<<'EOF') if the text should stay as written.";
+const FIND_NARROW =
+  "Add a test such as -name so find only matches the files you mean.";
+const TOO_MANY_FOUND =
+  "Guard: this find command has too many start folders and actions to check. Confirm it by hand.";
+const MAX_FIND_PAIRS = 200;
+const FILE_REMOVERS = new Set(["rm"]);
+const LINK_REMOVERS = new Set(["rm", "unlink"]);
+const FOUND_INSIDE = ["settings.json", "kit.json"];
+const ALWAYS_FOLDER = /^(?:\.{1,2}|~|\$HOME|\$\{HOME\})$|\/$/;
+const MAX_FILLED_CHARS = MAX_COMMAND_LENGTH * 4;
+const TOO_MUCH_EXPANSION =
+  "Guard: this command's variables expand into more text than the guard can check. Confirm it by hand.";
 const FLOOR_PHASES = { main: 1, plain: 2 };
 const FULL_PHASES = { main: 2.2, plain: 2.4 };
 const KEYWORD_PHASES = { main: 2.4, plain: 2.6 };
@@ -146,6 +173,33 @@ function pathArguments(args) {
   return paths;
 }
 
+function foundPaths(start, onlyInside) {
+  const folder = start.replace(/\/+$/, "");
+  const inside = FOUND_INSIDE.map((name) => `${folder}/${name}`);
+  return onlyInside && ALWAYS_FOLDER.test(start) ? inside : [start, ...inside];
+}
+
+function fillFound(words, path) {
+  return words.map((word) => word.split("{}").join(path));
+}
+
+function filledSize(words, path) {
+  return words.reduce(
+    (size, word) =>
+      size + word.length + (word.split("{}").length - 1) * path.length,
+    0,
+  );
+}
+
+function tooManyFound(starts, actions) {
+  if (starts.length * actions.length > MAX_FIND_PAIRS) return true;
+  let size = 0;
+  for (const { words } of actions) {
+    for (const start of starts) size += filledSize(words ?? [], start);
+  }
+  return size > MAX_FILLED_CHARS;
+}
+
 function currentBranch(dir) {
   let current = resolve(dir);
   for (;;) {
@@ -170,6 +224,21 @@ function currentBranch(dir) {
     }
     const parent = dirname(current);
     if (parent === current) return null;
+    current = parent;
+  }
+}
+
+function repositoryOf(dir) {
+  let current = resolve(dir);
+  for (;;) {
+    if (
+      existsSync(join(current, ".git")) ||
+      existsSync(join(current, "HEAD"))
+    ) {
+      return current;
+    }
+    const parent = dirname(current);
+    if (parent === current) return current;
     current = parent;
   }
 }
@@ -213,6 +282,11 @@ function askOnConfirm(run) {
 
 function blocking(reason) {
   return reason ? result("block", reason) : null;
+}
+
+function onlyBlock(run) {
+  const verdict = askOnConfirm(run);
+  return verdict?.action === "block" ? verdict : null;
 }
 
 function strictest(items, check) {
@@ -266,7 +340,7 @@ function movedState(lead, args, state, native, options) {
     dirs: state.dirs,
     old: null,
   };
-  const operands = args.filter((token) => token !== "--");
+  const operands = withoutRedirects(args).filter((token) => token !== "--");
   if (lead === "popd") {
     if (operands.length > 0 || state.dirs.length === 0) return unknown;
     return {
@@ -353,7 +427,8 @@ function withHere(destinations, state) {
 }
 
 function cdDestinations(stripped, state, native, options) {
-  const { forkRedirected, tracked, cdpath, after, previous, negated } = options;
+  const { forkRedirected, tracked, cdpath, after, previous, negated, before } =
+    options;
   const here = folderOf(state);
   if (stripped.moves) return [{ ...here, known: false, old: null }];
   const lead = stripped.tokens[0];
@@ -372,16 +447,17 @@ function cdDestinations(stripped, state, native, options) {
   if (!stripped.redirected) {
     if (after === undefined) return [moved];
     const conditional = !negated && (after === "&&" || after === "||");
-    return [
-      { ...moved, status: conditional ? "ok" : null },
-      {
-        ...here,
-        status: conditional ? "failed" : null,
-        phantom: true,
-        failed: true,
-        forkedBy: stripped.tokens.join(" ").slice(0, 80),
-      },
-    ];
+    const skipped = conditional && skippable(before, state);
+    const stayed = skipped
+      ? { ...here, status: null }
+      : {
+          ...here,
+          status: conditional ? "failed" : null,
+          phantom: true,
+          failed: true,
+          forkedBy: stripped.tokens.join(" ").slice(0, 80),
+        };
+    return [{ ...moved, status: conditional ? "ok" : null }, stayed];
   }
   return forkRedirected ? [here, moved] : [here];
 }
@@ -447,7 +523,11 @@ export function createShellChecker(
   ctx,
   readOnlyReason,
   kitFolderReason,
-  { deadlineMs = DEADLINE_MS, platform = process.platform } = {},
+  {
+    deadlineMs = DEADLINE_MS,
+    platform = process.platform,
+    readHead = headBranch,
+  } = {},
 ) {
   const config = ctx.config;
   const realNearest = createRealResolver();
@@ -459,6 +539,14 @@ export function createShellChecker(
   let disabledLeaves = new Set();
   let inPhantom = false;
   let functionless = false;
+  let stage = 0;
+  let pending = new Set();
+
+  function postponed(level) {
+    if (level <= stage) return false;
+    pending.add(level);
+    return true;
+  }
 
   function withPhantom(flag, run) {
     const outer = inPhantom;
@@ -471,9 +559,11 @@ export function createShellChecker(
   }
 
   function cachedHead(cwd) {
-    if (heads.has(cwd)) return heads.get(cwd);
-    const { settled, name } = headBranch(cwd, limits.deadline);
-    if (settled) heads.set(cwd, name);
+    if (!existsSync(cwd)) return null;
+    const key = repositoryOf(cwd);
+    if (heads.has(key)) return heads.get(key);
+    const { settled, name } = readHead(cwd, limits.deadline);
+    if (settled) heads.set(key, name);
     return name;
   }
 
@@ -498,8 +588,8 @@ export function createShellChecker(
   }
 
   const protectedBranches = config.protectedBranches ?? ["main", "master"];
-  const noGitInit = (config.noGitInit ?? []).map((entry) =>
-    realNearest(resolve(ctx.workspace, entry)),
+  const noGitInit = (ctx.roots ?? [ctx.workspace]).flatMap((root) =>
+    (config.noGitInit ?? []).map((entry) => realNearest(resolve(root, entry))),
   );
 
   function protectedDirs() {
@@ -610,6 +700,10 @@ export function createShellChecker(
     const sub = tokens[i];
     const args = tokens.slice(i + 1);
     if (sub === "push") return checkPush(args, cwd, configRefs);
+    if (sub === "clone") {
+      const drops = cloneDrops(args);
+      return drops === null ? null : checkDrops(drops, cwd);
+    }
     if (sub === "reset" && args.includes("--hard")) {
       return result(
         "ask",
@@ -643,33 +737,48 @@ export function createShellChecker(
     return [];
   }
 
+  function checkUnnamed(folders, cwd) {
+    return strictest(folders, (folder) => {
+      const inside = kitFolderReason(absolute(cwd, folder), {
+        ancestors: false,
+      });
+      return inside ? result("ask", unnamedDrop(folder)) : null;
+    });
+  }
+
+  function checkDrops(drops, cwd) {
+    const written = strictest(drops.writes, (path) =>
+      blocking(readOnlyReason(absolute(cwd, path))),
+    );
+    if (written?.action === "block") return written;
+    return written ?? checkUnnamed(drops.unnamed, cwd);
+  }
+
   function checkWrites(name, args, targets, cwd, known) {
     const sources = strictest(kitFolderSources(name, args), (source) =>
       blocking(kitFolderReason(absolute(cwd, wildcardBase(source)))),
     );
     if (sources?.action === "block") return sources;
-    const paths = [...targets];
+    const drops = dropTargets(name, args);
+    const paths = [...targets, ...(drops?.writes ?? [])];
     if (PATH_WRITERS.has(name)) paths.push(...pathArguments(args));
     else if (DEST_WRITERS.has(name))
       paths.push(...pathArguments(args).slice(-1));
-    else if (
-      name === "sed" &&
-      args.some(
-        (arg) => /^-[a-zA-Z]*i/.test(arg) || arg.startsWith("--in-place"),
-      )
-    ) {
+    else if (name === "sed" && editsInPlace(args)) {
       paths.push(...pathArguments(args).slice(1));
     }
     const written = strictest(paths, (path) =>
       blocking(readOnlyReason(absolute(cwd, path))),
     );
     if (written?.action === "block") return written;
+    const unnamed = checkUnnamed(drops?.unnamed ?? [], cwd);
     const lost =
       keywords &&
       !known &&
       !inPhantom &&
       paths.some((path) => namesKitItem(native(path)));
-    return sources ?? written ?? (lost ? result("ask", LOST_FOLDER) : null);
+    const asked = sources ?? written ?? unnamed;
+    return asked ?? (lost ? result("ask", LOST_FOLDER) : null);
   }
 
   function checkNestedPowerShell(name, args, cwd, depth) {
@@ -714,20 +823,80 @@ export function createShellChecker(
     return null;
   }
 
+  function checkDownloads(name, args, cwd) {
+    const saved = downloadTargets(name, withoutRedirects(args));
+    return strictest(saved ?? [], (file) =>
+      onlyBlock(() => blocking(readOnlyReason(absolute(cwd, file)))),
+    );
+  }
+
+  function removesFound(words, cwd, removers) {
+    return stripReadings(words, cwd, moveTo, { keywords, tick }).some(
+      ({ tokens }) => removers.has(programName(tokens[0] ?? "")),
+    );
+  }
+
+  function findCommands(starts, action, cwd) {
+    const { words, filtered, typed, filesOnly, links } = action;
+    const asWritten = words === null ? [] : [{ tokens: words }];
+    if (filtered) return asWritten;
+    const removals = starts.map((start) => ({
+      tokens: ["rm", "-rf", "--", start],
+      hint: FIND_NARROW,
+    }));
+    if (words === null) return removals;
+    if (!words.some((word) => word.includes("{}"))) return asWritten;
+    const movesFiles = filesOnly && programName(words[0] ?? "") === "mv";
+    const filled = starts
+      .flatMap((start) => foundPaths(start, movesFiles))
+      .map((path) => ({ tokens: fillFound(words, path) }));
+    if (!typed) return filled;
+    const removers = links ? LINK_REMOVERS : FILE_REMOVERS;
+    const removed = removesFound(words, cwd, removers) ? removals : [];
+    return [...asWritten, ...removed, ...filled];
+  }
+
+  function checkFound(tokens, origin, depth, scope) {
+    const readings = stripReadings(tokens, origin.cwd, moveTo, {
+      keywords,
+      tick,
+    });
+    return strictest(readings, (reading) => {
+      tick();
+      const stripped = { ...reading, known: origin.known };
+      return onlyBlock(() => checkSegment(stripped, depth, scope));
+    });
+  }
+
+  function checkFind(args, origin, depth, scope) {
+    if (depth >= MAX_DEPTH) return null;
+    const { starts, actions } = readFind(withoutRedirects(args));
+    if (tooManyFound(starts, actions)) return result("ask", TOO_MANY_FOUND);
+    for (const action of actions) {
+      for (const run of findCommands(starts, action, origin.cwd)) {
+        const found = checkFound(run.tokens, origin, depth + 1, scope);
+        if (found === null) continue;
+        if (run.hint === undefined) return found;
+        return result(found.action, `${found.message} ${run.hint}`);
+      }
+    }
+    return null;
+  }
+
   function runChecks(name, tokens, args, cwd, depth, known) {
     if (name === "rm") return checkRemove(args, cwd);
+    const saved = floor ? null : checkDownloads(name, args, cwd);
+    if (saved) return saved;
     const kitCli = checkKitCli(name, args, cwd, known);
     if (kitCli) return kitCli;
     if (name === "git") return checkGit(tokens, cwd);
     const nested = checkNestedPowerShell(name, args, cwd, depth);
     if (nested) return nested;
-    const cmdRuns =
-      floor || tokens.length === 0 || programName(tokens[0]) !== "cmd"
-        ? []
-        : cmdScripts(args);
-    if (cmdRuns.length > 0) {
+    const runsCmd =
+      !floor && tokens.length > 0 && programName(tokens[0]) === "cmd";
+    if (runsCmd && !cmdScripts(args).next().done) {
       if (depth >= MAX_DEPTH) return result("ask", TOO_DEEP);
-      return strictest(cmdRuns, (script) =>
+      return strictest(cmdScripts(args), (script) =>
         powershell.checkCmd(
           script,
           { cwd, known: true, stack: [] },
@@ -778,10 +947,14 @@ export function createShellChecker(
     return floor && plain !== name ? [name, plain] : [name];
   }
 
-  function checkSegment(stripped, depth, scope) {
-    const { tokens, cwd, known } = stripped;
+  function redirectForms(tokens) {
+    const bare = floor ? tokens : withoutRedirects(tokens);
+    return bare.length === tokens.length ? [tokens] : [tokens, bare];
+  }
+
+  function checkCommand(tokens, targets, stripped, depth, scope) {
+    const { cwd, known } = stripped;
     const args = tokens.slice(1);
-    const targets = [...redirectTargets(tokens), ...stripped.writes];
     let asked = null;
     for (const name of segmentNames(tokens.length === 0 ? "" : tokens[0])) {
       const written = checkWrites(name, args, targets, cwd, known);
@@ -791,20 +964,96 @@ export function createShellChecker(
       );
       if (ran?.action === "block") return ran;
       asked ??= written ?? ran;
+      if (name === "find" && !floor && !postponed(FIND_STAGE)) {
+        const found = checkFind(args, stripped, depth, scope);
+        if (found !== null) return found;
+      }
+    }
+    return asked;
+  }
+
+  function checkSegment(stripped, depth, scope) {
+    const { tokens } = stripped;
+    const forms = redirectForms(tokens);
+    const targets = [...forms.flatMap(redirectTargets), ...stripped.writes];
+    let asked = null;
+    for (const form of forms) {
+      const verdict = checkCommand(form, targets, stripped, depth, scope);
+      if (verdict?.action === "block") return verdict;
+      asked ??= verdict;
     }
     const wrapped = checkWrapped(stripped, depth, scope);
     if (wrapped?.action === "block") return wrapped;
-    return asked ?? wrapped;
+    return asked ?? wrapped ?? checkFed(stripped);
+  }
+
+  function judgeSubstitution(body, state, depth, scope) {
+    const key = `${state.known}\0${state.cwd}\0${body}`;
+    if (limits.substituted.has(key)) return limits.substituted.get(key);
+    const { segments, tokens } = limits;
+    const verdict = check(body, state.cwd, depth + 1, state.known, scope);
+    limits.segments = segments;
+    limits.tokens = tokens;
+    limits.substituted.set(key, verdict);
+    return verdict;
+  }
+
+  function checkSubstitutions(segment, states, depth, scope) {
+    const { bodies } = readSubstitutions(segment, tick);
+    const quoted = scope.quoted;
+    const data =
+      quoted?.literal.has(segment.trim()) && !quoted.code.includes(segment);
+    if (bodies.length === 0 || data || postponed(SUBSTITUTION_STAGE))
+      return null;
+    if (depth >= MAX_DEPTH) return result("ask", TOO_DEEP);
+    let asked = null;
+    for (const state of states) {
+      for (const body of bodies) {
+        tick();
+        const found = withPhantom(state.phantom === true, () =>
+          askOnConfirm(() => judgeSubstitution(body, state, depth, scope)),
+        );
+        if (found?.action === "block") return forked(found, state);
+        asked ??= found;
+      }
+    }
+    return asked;
+  }
+
+  function checkFed({ fed, tokens, replace }) {
+    const message = fed === true && !floor && fedShellAsk(tokens, replace);
+    return message ? result("ask", message) : null;
   }
 
   function check(command, startCwd, depth = 0, known = true, outer = null) {
+    const run = (text) => checkOne(text, startCwd, depth, known, outer);
     const readings = joinedReadings(command);
-    if (readings.length === 1) {
-      return checkOne(command, startCwd, depth, known, outer);
+    const verdict =
+      readings.length === 1 ? run(command) : strictest(readings, run);
+    if (verdict?.action === "block" || plainSplit) return verdict;
+    const resolved = checkResolved(readings, run);
+    return resolved?.action === "block" ? resolved : (verdict ?? resolved);
+  }
+
+  function checkResolved(readings, run) {
+    const found = new Set();
+    for (const text of readings) {
+      const expanded = variableReadings(text, ctx.homedir, tick);
+      if (expanded === null) {
+        return result("ask", TOO_MUCH_EXPANSION);
+      }
+      for (const reading of expanded) found.add(reading);
     }
-    return strictest(readings, (text) =>
-      checkOne(text, startCwd, depth, known, outer),
-    );
+    if (found.size === 0) return null;
+    const { segments, tokens } = limits;
+    const verdict = strictest(found, (text) => {
+      limits.segments = segments;
+      limits.tokens = tokens;
+      return run(text);
+    });
+    limits.segments = segments;
+    limits.tokens = tokens;
+    return verdict;
   }
 
   function checkOne(command, startCwd, depth, known, outer) {
@@ -822,22 +1071,32 @@ export function createShellChecker(
         false,
         known,
         outer,
+        floor ? undefined : readSubstitutions(command, tick),
       );
     }
     if (depth > 0) return checkText(command, startCwd, depth, known, outer);
-    const variants = extractHeredocs(command, tick);
+    const checkVariant = (variant) =>
+      checkText(variant, startCwd, depth, known, outer);
+    let variants;
+    try {
+      variants = extractHeredocs(command, tick, { home: ctx.homedir });
+    } catch (error) {
+      if (!(error instanceof UnreadableBody)) throw error;
+      const verdict = strictest(error.variants, checkVariant);
+      if (verdict?.action === "block") return verdict;
+      throw new NeedsConfirm(UNREADABLE_HEREDOC);
+    }
     if (variants === null) throw new TooComplex();
-    return strictest(variants, (variant) =>
-      checkText(variant, startCwd, depth, known, outer),
-    );
+    return strictest(variants, checkVariant);
   }
 
   function checkText(prepared, startCwd, depth, known, outer) {
     if (depth === 0 && prepared.length > MAX_COMMAND_LENGTH) {
       throw new TooComplex();
     }
+    const quoted = floor ? undefined : readSubstitutions(prepared, tick);
     const checkReading = (segments) =>
-      checkSegments(segments, startCwd, depth, true, known, outer);
+      checkSegments(segments, startCwd, depth, true, known, outer, quoted);
     let found;
     try {
       found = splitReadings(prepared);
@@ -857,6 +1116,7 @@ export function createShellChecker(
     forkRedirected,
     known,
     outer,
+    quoted,
   ) {
     const start = [
       {
@@ -871,8 +1131,8 @@ export function createShellChecker(
     ];
     const scope =
       outer === null
-        ? { funcs: new Map(), calls: 0 }
-        : { funcs: outer.funcs, calls: outer.calls };
+        ? { funcs: new Map(), calls: 0, quoted }
+        : { funcs: outer.funcs, calls: outer.calls, quoted };
     return runSegments(segments, start, depth, forkRedirected, scope).verdict;
   }
 
@@ -881,6 +1141,7 @@ export function createShellChecker(
       funcs: scope.funcs,
       calls: scope.calls + 1,
       inFunction: true,
+      quoted: scope.quoted,
     };
     if (inner.calls > MAX_CALLS) return result("ask", TOO_DEEP);
     const dry = runSegments(
@@ -909,6 +1170,7 @@ export function createShellChecker(
       calls: scope.calls + 1,
       args,
       inFunction: true,
+      quoted: scope.quoted,
     };
     const ran = runSegments(
       definition.body,
@@ -975,10 +1237,18 @@ export function createShellChecker(
       states = parted.live;
       const next = new Map();
       const floorNext = new Map();
+      if (!floor) {
+        const inner = checkSubstitutions(segment, states, depth, scope);
+        if (inner?.action === "block") return { verdict: inner, states };
+        asked ??= inner ?? null;
+      }
       const floorLists = tokenizeFloor(segment, platform);
       const baseLists = floor
         ? floorLists
-        : tokenizeReadings(segment, platform);
+        : [
+            ...tokenizeReadings(segment, platform),
+            ...uncommentedReadings(segment, platform),
+          ];
       const lists =
         scope.args === undefined
           ? baseLists
@@ -995,6 +1265,7 @@ export function createShellChecker(
             keywords,
             names,
             open: opens + state.stack.length,
+            tick,
           }).map((stripped) => ({
             state,
             stripped,
@@ -1030,6 +1301,7 @@ export function createShellChecker(
               cdpath,
               previous,
               negated: NEGATED.test(segment),
+              before,
               after: separators?.[at],
             });
           } else {
@@ -1124,7 +1396,7 @@ export function createShellChecker(
   }
 
   function checkPlainSplit(command, startCwd, dialect, deadline) {
-    limits = { deadline, segments: 0, tokens: 0 };
+    limits = { deadline, segments: 0, tokens: 0, substituted: new Map() };
     plainSplit = true;
     try {
       const verdict =
@@ -1146,8 +1418,11 @@ export function createShellChecker(
     absolute,
     removalDenied,
     kitFolderReason,
+    checkDrops,
     checkGit,
     checkKitCli,
+    checkDownloads,
+    findHint: FIND_NARROW,
     tick,
     settle: askOnConfirm,
     withPhantom,
@@ -1174,6 +1449,7 @@ export function createShellChecker(
       deadline: started + phases.main * deadlineMs,
       segments: 0,
       tokens: 0,
+      substituted: new Map(),
     };
     try {
       if (dialect === "powershell") {
@@ -1207,24 +1483,39 @@ export function createShellChecker(
     { floor: false, keywords: true, phases: KEYWORD_PHASES },
   ];
 
+  function runPasses(command, startCwd, dialect, started, passes, before) {
+    let verdict = before;
+    for (const pass of passes) {
+      floor = pass.floor;
+      keywords = pass.keywords;
+      const found = judge(command, startCwd, dialect, started, pass.phases);
+      if (found?.action === "block") return found;
+      verdict = found ?? verdict;
+    }
+    return verdict;
+  }
+
   return (command, startCwd, dialect = "bash") => {
     const started = Date.now();
     heads = new Map();
     disabledLeaves = new Set();
-    let verdict = null;
+    stage = 0;
+    pending = new Set();
+    const input = [command, startCwd, dialect, started];
     try {
-      for (const pass of PASSES) {
-        floor = pass.floor;
-        keywords = pass.keywords;
-        const found = judge(command, startCwd, dialect, started, pass.phases);
-        if (found?.action === "block") return found;
-        verdict = found ?? verdict;
+      let verdict = runPasses(...input, PASSES, null);
+      for (const next of [SUBSTITUTION_STAGE, FIND_STAGE]) {
+        if (verdict?.action === "block") break;
+        if (!pending.has(next)) continue;
+        stage = next;
+        verdict = runPasses(...input, PASSES.slice(1), verdict);
       }
+      return verdict;
     } finally {
       floor = false;
       keywords = false;
       functionless = false;
+      stage = 0;
     }
-    return verdict;
   };
 }

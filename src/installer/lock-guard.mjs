@@ -1,19 +1,24 @@
 import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { InstallerError } from "./confine.mjs";
 import { antigravityHooksRel, configDocuments } from "./config.mjs";
 import { linkSpecs } from "./links.mjs";
 import { isWellTypedPrior } from "./prior-policy.mjs";
-import { validateCommit, validateRepo } from "./skills.mjs";
+import { validateCommit, validateRepo } from "./git-fetch.mjs";
 import { defaultKitPath } from "../../payload/core/lib/compiler/kit.mjs";
 import {
   LEGACY_GROUP_PREFIX,
   LEGACY_SKILL_PREFIX,
   LEGACY_SKILL_ROOTS,
 } from "../../payload/core/lib/legacy-names.mjs";
-import { antigravityGroupPrefix } from "../../payload/core/lib/compiler/hooks/antigravity.mjs";
+import {
+  antigravityGroupPrefix,
+  antigravityPluginPrefix,
+} from "../../payload/core/lib/compiler/hooks/antigravity.mjs";
 import { blockFiles } from "../../payload/core/lib/compiler/managed-block.mjs";
 import {
   claudeAllowPath,
+  claudeDenyPath,
   claudeSettingsRel,
   mcpEntries,
 } from "../../payload/core/lib/compiler/settings/claude.mjs";
@@ -24,6 +29,9 @@ export const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export { INPUT_KIT, OVERLAY_DIRS };
 
 const SHA_RE = /^[0-9a-f]{64}$/;
+const PLUGIN_NAME_RE = /^[a-z][a-z0-9-]{0,39}$/;
+const PLUGIN_VERSION_RE = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+const PLUGIN_URL = "https://github.com/";
 
 export function isInputPath(path) {
   if (path === INPUT_KIT) return true;
@@ -50,6 +58,8 @@ const CLASS_MODES = {
   json: ["created", "merged"],
   link: ["linked", "copied"],
   role: ["created"],
+  rule: ["created"],
+  plugin: ["created"],
   upgrade: ["created"],
 };
 const UNSAFE_KEY_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
@@ -117,6 +127,7 @@ function ownedTemplates(kit, documents) {
       ],
     ],
     ["role", allTargets().map((t) => t.rolePath(PROBE))],
+    ["rule", allTargets().map((t) => `${t.rulesDir}/mca-${PROBE}.md`)],
   ];
 }
 
@@ -125,8 +136,9 @@ function keyTemplates(rel) {
   const document = documents.find((item) => item.rel === rel);
   if (document === undefined) return [];
   const keys = document.desired.map(([key]) => key);
-  if (rel === ".mcp.json") return [...keys, ...probeKeys];
+  if (document.servers) return [...keys, ...probeKeys];
   if (rel !== antigravityHooksRel) return keys;
+  keys.push(`${antigravityPluginPrefix}${PROBE}`);
   const legacy = keys
     .filter((key) => key.startsWith(antigravityGroupPrefix))
     .map(
@@ -214,19 +226,29 @@ function isOwnableRule(rule) {
   );
 }
 
+const DENIED_TOOL = /^mcp__[a-z0-9][a-z0-9-]{0,63}__[A-Za-z0-9_-]{1,64}$/;
+const OWNABLE_ITEMS = {
+  [claudeAllowPath]: isOwnableRule,
+  [claudeDenyPath]: (rule) =>
+    typeof rule === "string" && DENIED_TOOL.test(rule),
+};
+
 function assertRuleMap(entry, field) {
   const map = entry[field];
   if (map === undefined || map === null) return;
   const valid = typeof map === "object" && !Array.isArray(map);
   if (!valid) throw invalid(`${field} must be an object on ${entry.path}`);
   for (const [path, list] of Object.entries(map)) {
-    if (entry.path !== claudeSettingsRel || path !== claudeAllowPath) {
+    const ownable = Object.hasOwn(OWNABLE_ITEMS, path)
+      ? OWNABLE_ITEMS[path]
+      : null;
+    if (entry.path !== claudeSettingsRel || ownable === null) {
       throw invalid(`${entry.path} ${field} lists a path the kit cannot own`);
     }
     const ok =
       Array.isArray(list) &&
       list.length <= MAX_RULES &&
-      list.every(isOwnableRule) &&
+      list.every(ownable) &&
       new Set(list).size === list.length;
     if (!ok) throw invalid(`${field} of ${path} on ${entry.path} is not valid`);
   }
@@ -242,12 +264,51 @@ function assertBackup(entry) {
   }
 }
 
+function pluginPaths(plugin) {
+  const file = `mca-${plugin}-${PROBE}.md`;
+  return [
+    ...allTargets().map((t) => t.rolePath(PROBE)),
+    ...allTargets().map((t) => `${t.rulesDir}/${file}`),
+  ];
+}
+
+function pluginClass({ path, plugin }) {
+  if (typeof plugin !== "string" || !PLUGIN_NAME_RE.test(plugin)) {
+    throw invalid(`plugin of ${path} is not a plugin name`);
+  }
+  const skill = allTargets().some((t) =>
+    path.startsWith(`${t.skillsDir}/${plugin}-`),
+  );
+  const file = pluginPaths(plugin).some((item) => matches(path, item, "/"));
+  return skill || file ? "plugin" : null;
+}
+
+function isRuleMark(mark) {
+  return (
+    PLUGIN_NAME_RE.test(mark?.plugin) &&
+    typeof mark.path === "string" &&
+    SHA_RE.test(mark.digest) &&
+    Number.isInteger(mark.length) &&
+    mark.length > 0
+  );
+}
+
+function assertPluginRules({ path, pluginRules }) {
+  if (pluginRules === undefined) return;
+  const valid =
+    path === "AGENTS.md" &&
+    Array.isArray(pluginRules) &&
+    pluginRules.every(isRuleMark);
+  if (!valid) throw invalid(`pluginRules on ${path} is not valid`);
+}
+
 function assertEntry(entry) {
   if (entry === null || typeof entry !== "object") {
     throw invalid("entry is not an object");
   }
   assertSafePath(entry.path);
-  const kind = pathClass(entry.path);
+  const kind =
+    entry.plugin === undefined ? pathClass(entry.path) : pluginClass(entry);
   if (kind === null) {
     throw invalid(`entry path is not kit-owned: ${entry.path}`);
   }
@@ -267,6 +328,7 @@ function assertEntry(entry) {
   assertKeys(entry);
   assertRuleMap(entry, "items");
   assertRuleMap(entry, "declined");
+  assertPluginRules(entry);
 }
 
 function assertHashes(owned) {
@@ -352,7 +414,95 @@ function assertSettings(settings) {
   }
 }
 
+function assertPluginSource(owned) {
+  const { repo, commit, tree, ref } = owned;
+  if (typeof repo !== "string" || hasControlCharacter(repo)) {
+    throw invalid(`plugin ${owned.name} has no source`);
+  }
+  const local = isAbsolute(repo);
+  try {
+    if (!local) {
+      if (!repo.startsWith(PLUGIN_URL)) throw new Error(`bad source ${repo}`);
+      validateRepo(repo.slice(PLUGIN_URL.length));
+    }
+    validateCommit(commit);
+    validateCommit(tree);
+  } catch (error) {
+    throw invalid(`plugin ${owned.name}: ${error.message}`);
+  }
+  const tag = typeof ref === "string" && ref === `v${owned.version}`;
+  if (!tag && ref !== commit) {
+    throw invalid(`plugin ${owned.name} ref is not its tag or commit`);
+  }
+}
+
+function assertPluginFiles(owned) {
+  if (!Array.isArray(owned.files)) {
+    throw invalid(`plugin ${owned.name} has no files list`);
+  }
+  const root = `.agents/plugins/${owned.name}/`;
+  for (const file of owned.files) {
+    assertSafePath(file, "plugin file");
+    if (!file.startsWith(root)) {
+      throw invalid(`plugin ${owned.name} lists a foreign file: ${file}`);
+    }
+  }
+  const { hashes } = owned;
+  const complete =
+    hashes !== null &&
+    typeof hashes === "object" &&
+    Object.keys(hashes).length === owned.files.length &&
+    owned.files.every((file) => SHA_RE.test(hashes[file]));
+  if (!complete) throw invalid(`plugin ${owned.name} hashes do not match`);
+}
+
+const CHOICE_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const MAX_CHOICES = 32;
+
+function assertChoices({ name, choices }) {
+  if (choices === undefined) return;
+  const valid =
+    choices !== null &&
+    typeof choices === "object" &&
+    !Array.isArray(choices) &&
+    Object.keys(choices).length <= MAX_CHOICES &&
+    Object.entries(choices).every(
+      ([key, value]) => PLUGIN_NAME_RE.test(key) && CHOICE_RE.test(value),
+    );
+  if (!valid) throw invalid(`plugin ${name} choices are not plain words`);
+}
+
+function assertPlugin(owned) {
+  if (owned === null || typeof owned !== "object") {
+    throw invalid("plugin entry is not an object");
+  }
+  if (typeof owned.name !== "string" || !PLUGIN_NAME_RE.test(owned.name)) {
+    throw invalid(`plugin name is not valid: ${owned.name}`);
+  }
+  const shaped =
+    PLUGIN_VERSION_RE.test(owned.version) &&
+    typeof owned.inOrg === "boolean" &&
+    (owned.license === null || typeof owned.license === "string") &&
+    owned.contributions !== null &&
+    typeof owned.contributions === "object";
+  if (!shaped) throw invalid(`plugin ${owned.name} record is not complete`);
+  assertPluginSource(owned);
+  assertPluginFiles(owned);
+  assertChoices(owned);
+}
+
+function assertPlugins(plugins) {
+  if (plugins === undefined) return;
+  if (!Array.isArray(plugins)) throw invalid("plugins is not a list");
+  plugins.forEach(assertPlugin);
+  const names = plugins.map((owned) => owned.name);
+  if (new Set(names).size !== names.length) {
+    throw invalid("plugins lists a name twice");
+  }
+}
+
 export function assertValidLock(lock) {
+  assertPlugins(lock.plugins);
   assertInputs(lock.inputs);
   assertSettings(lock.settings);
   for (const entry of lock.entries) assertEntry(entry);

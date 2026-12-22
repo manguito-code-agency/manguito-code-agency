@@ -7,7 +7,8 @@ export const LOCK_KEY_FILE = "lock.key";
 export const LOCK_KEY_BYTES = 32;
 export const LOCK_UNTRUSTED_MESSAGE =
   "this install record was not written by the kit on this machine; run `mca init` to rebuild it";
-const DOMAIN = "mca-lock-v1";
+const LOCK_DOMAIN = "mca-lock-v1";
+const CONSENT_DOMAIN = "mca-consent-v1";
 
 function keyProblem(path) {
   return Object.assign(
@@ -54,25 +55,33 @@ function canonical(value) {
   return JSON.stringify(value);
 }
 
-export function lockMac(body, key, workspace, canonicalize = canonicalPath) {
+function sealOf(domain, body, key, place) {
   return createHmac("sha256", key)
-    .update(`${DOMAIN}\0${canonicalize(workspace)}\0${canonical(body)}`)
+    .update(`${domain}\0${place}\0${canonical(body)}`)
     .digest("hex");
 }
 
-export function isSealedBy(raw, { key, workspace }) {
+export function lockMac(body, key, workspace, canonicalize = canonicalPath) {
+  return sealOf(LOCK_DOMAIN, body, key, canonicalize(workspace));
+}
+
+export function consentMac(body, key, workspace) {
+  return sealOf(CONSENT_DOMAIN, body, key, canonicalPath(workspace));
+}
+
+export function isSealedBy(raw, { key, workspace, mac = lockMac }) {
   if (key === null || raw === null || typeof raw !== "object") return false;
   const body = { ...raw };
   delete body.signature;
   if (typeof raw.signature !== "string" || body.keyId !== keyIdOf(key)) {
     return false;
   }
-  const expected = Buffer.from(lockMac(body, key, workspace), "hex");
+  const expected = Buffer.from(mac(body, key, workspace), "hex");
   const given = Buffer.from(raw.signature, "hex");
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-function keyOrNull(engineDir) {
+export function keyOrNull(engineDir) {
   try {
     return readLockKey(engineDir);
   } catch {

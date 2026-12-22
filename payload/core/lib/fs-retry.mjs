@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   lstatSync,
@@ -5,8 +6,9 @@ import {
   renameSync,
   rmSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const TRANSIENT_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 const BUDGET_MS = 1000;
@@ -49,6 +51,20 @@ export function renameRetry(
 
 export function unlinkRetry(path, { unlink = unlinkSync, ...options } = {}) {
   return retryTransient(() => unlink(path), options);
+}
+
+export function writeThroughTemp(target, bytes) {
+  const temp = join(
+    dirname(target),
+    `.${basename(target)}.tmp-${randomBytes(6).toString("hex")}`,
+  );
+  writeFileSync(temp, bytes, { flag: "wx" });
+  try {
+    renameRetry(temp, target);
+  } catch (error) {
+    unlinkSync(temp);
+    throw error;
+  }
 }
 
 export function clearReadOnly(path) {

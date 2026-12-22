@@ -50,7 +50,19 @@ export function ruleSources(coreDir, workspace, kit) {
   ];
 }
 
-export function compileAgentsBlock(coreDir, workspace, kit) {
+function pluginNote(pluginRules) {
+  const sizes = new Map();
+  for (const { plugin, text } of pluginRules) {
+    sizes.set(plugin, (sizes.get(plugin) ?? 0) + Buffer.byteLength(text));
+  }
+  if (sizes.size === 0) return "";
+  const parts = [...sizes].map(
+    ([plugin, bytes]) => `${plugin} (${bytes} bytes)`,
+  );
+  return `; rules of plugin ${parts.join(", ")} are part of it, and mca plugin remove <name> takes them out`;
+}
+
+export function compileAgentsBlock(coreDir, workspace, kit, pluginRules = []) {
   const sections = ruleSources(coreDir, workspace, kit)
     .map(({ label, path, owned }) =>
       applyConditionals(
@@ -61,6 +73,7 @@ export function compileAgentsBlock(coreDir, workspace, kit) {
         label,
       ),
     )
+    .concat(pluginRules.map((rule) => rule.text))
     .filter((text) => text !== "");
   const block = renderBlock(sections.join("\n\n"));
   const bytes = Buffer.byteLength(block);
@@ -73,12 +86,12 @@ export function compileAgentsBlock(coreDir, workspace, kit) {
   }
   if (bytes > ceiling) {
     throw new Error(
-      `AGENTS.md block is ${bytes} bytes, above the hard ceiling of ${ceiling}; refusing to write`,
+      `AGENTS.md block is ${bytes} bytes, above the hard ceiling of ${ceiling}; refusing to write${pluginNote(pluginRules)}`,
     );
   }
   if (bytes > budget) {
     throw new Error(
-      `AGENTS.md block is ${bytes} bytes, over the budget of ${budget}; move detail into a skill or raise budget.alwaysOnBytes (ceiling ${ceiling})`,
+      `AGENTS.md block is ${bytes} bytes, over the budget of ${budget}; move detail into a skill or raise budget.alwaysOnBytes (ceiling ${ceiling})${pluginNote(pluginRules)}`,
     );
   }
   return { block, bytes };

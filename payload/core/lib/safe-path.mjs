@@ -12,12 +12,17 @@ import {
 const MAX_LEAF_HOPS = 8;
 
 export const INPUT_KIT = ".agents/kit.json";
-export const OVERLAY_DIRS = [".agents/overlay/rules", ".agents/overlay/roles"];
+export const OVERLAY_DIRS = [
+  ".agents/overlay/rules",
+  ".agents/overlay/roles",
+  ".agents/overlay/path-rules",
+];
 export const KIT_OWNED_FILES = [
   INPUT_KIT,
   ".agents/kit.lock.json",
   ".agents/hooks.json",
   ".mcp.json",
+  ".agents/mcp_config.json",
   ".claude/settings.json",
   ".claude/settings.local.json",
 ];

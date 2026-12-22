@@ -1,10 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { configDocuments, isEmptyDocument, mergeDocument } from "./config.mjs";
+import {
+  antigravityHooksRel,
+  configDocuments,
+  isEmptyDocument,
+  mergeDocument,
+} from "./config.mjs";
 import { currentVersion, unvouchedVersions } from "./engine.mjs";
 import {
   CORE_REL,
   assertCoreOwned,
+  foreignDetail,
   inspectSpecs,
   linkSpecs,
   listSkillNames,
@@ -29,6 +35,7 @@ import {
 } from "../../payload/core/lib/compiler/settings/claude.mjs";
 import { mergeKit } from "../../payload/core/lib/compiler/kit.mjs";
 import { planSync } from "../../payload/core/lib/compiler/sync.mjs";
+import { compilePlugins } from "../../payload/core/lib/plugins/compile.mjs";
 
 export const ROTATION_PLAN_LINE =
   "Applying this replaces the engine's lock key and clears its workspace list; each workspace needs mca init once.";
@@ -98,6 +105,21 @@ function describeKit(workspace, migration) {
   };
 }
 
+function listOnce(generated, json) {
+  const helpers = generated.find((item) => item.path === antigravityHooksRel);
+  const merged = json.find((item) => item.path === antigravityHooksRel);
+  if (helpers === undefined || merged === undefined) {
+    return [...generated, ...json];
+  }
+  const keep =
+    helpers.action === "create" || merged.action === "unchanged"
+      ? helpers
+      : merged;
+  return [...generated, ...json]
+    .filter((item) => item !== helpers && item !== merged)
+    .concat(keep);
+}
+
 export function buildPlan({
   workspace,
   detection,
@@ -145,7 +167,7 @@ export function buildPlan({
         : {
             action: "skip",
             path: spec.rel,
-            detail: "exists and is not a kit link; left alone",
+            detail: foreignDetail(spec.rel),
           };
     }
     const verb = spec.copy ? "copy" : "link";
@@ -153,16 +175,20 @@ export function buildPlan({
       ? { action: "keep", path: spec.rel, detail: verb }
       : { action: verb, path: spec.rel };
   });
+  const coreDir = join(payloadRoot, "core");
+  const locked = { plugins: manifest.pluginList(), entries: manifest.list() };
   const generated = planSync({
     workspace,
-    coreDir: join(payloadRoot, "core"),
+    coreDir,
     kit,
+    locked,
   }).entries.map(describeFile);
+  const plugins = compilePlugins({ workspace, coreDir, kit, locked });
   const allowRules =
     permissions === null
       ? null
       : rulesFor(permissions.analysis, permissions.state);
-  const json = configDocuments(kit, { allowRules, claudeVersion })
+  const json = configDocuments(kit, { allowRules, claudeVersion, plugins })
     .map((document) =>
       describeJson(workspace, document, manifest.get(document.rel)),
     )
@@ -182,7 +208,11 @@ export function buildPlan({
         ? kit.tiers?.antigravity
         : undefined,
     unsupported: detection.unsupported,
-    items: [describeKit(workspace, migration), ...links, ...generated, ...json],
+    items: [
+      describeKit(workspace, migration),
+      ...links,
+      ...listOnce(generated, json),
+    ],
     kitExisted: existsSync(join(workspace, KIT_REL)),
     surface: reviewFolder({
       workspace,

@@ -60,6 +60,19 @@ const rows = [
     { command: `echo start && ${SHELL(OWN)} --event pre-tool` },
     false,
   ],
+  ...[
+    "&& ./own-check.sh",
+    "; ./own-check.sh",
+    "|| ./own-check.sh",
+    "| tee hook.log",
+    "> hook.log",
+    "$(./own-check.sh)",
+    "\n./own-check.sh",
+  ].map((tail) => [
+    `shell form, chaining ${JSON.stringify(tail)}`,
+    { command: `${SHELL(OWN)} --event pre-tool ${tail}` },
+    false,
+  ]),
   [
     "shell form, a script that only ends the same",
     { command: `node "$CLAUDE_PROJECT_DIR/x${OWN}" hook` },

@@ -16,21 +16,42 @@ import { join } from "node:path";
 import {
   clearConsent,
   consentRel,
-  consentState,
-  writeConsent,
+  consentState as readConsent,
+  writeConsent as storeConsent,
 } from "../../payload/core/lib/state/program-consent.mjs";
+import {
+  isSealedBy,
+  keyIdOf,
+  LOCK_KEY_FILE,
+  lockMac,
+} from "../../payload/core/lib/lock-verify.mjs";
 import { runConsentCommand } from "../../payload/core/lib/state/cli.mjs";
 import { posixOnly } from "../helpers/platform.mjs";
 
 let root = "";
 let space = "";
+let engine = "";
+
+const engines = () => ({ engineDirs: [engine] });
+const consentState = (workspace, skill) =>
+  readConsent(workspace, skill, engines());
+const writeConsent = (workspace, answer, skill) =>
+  storeConsent(workspace, answer, skill, engines());
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "mca-consent-"));
   space = join(root, "ws");
   mkdirSync(space);
+  engine = makeEngine("engine", 7);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+function makeEngine(name, fill) {
+  const dir = join(root, name);
+  mkdirSync(dir);
+  writeFileSync(join(dir, "lock.key"), Buffer.alloc(32, fill), { mode: 0o600 });
+  return dir;
+}
 
 function plant(text, base = space) {
   mkdirSync(join(base, ".agents", "state"), { recursive: true });
@@ -44,28 +65,110 @@ function stateDir(base = space) {
   return join(base, ".agents", "state", "impeccable-consent.md");
 }
 
+const consentPath = (base = space) =>
+  join(base, ".agents", "state", "impeccable-consent.md");
+
+function sealedText(answer, base = space, keys = engines()) {
+  mkdirSync(join(base, ".agents"), { recursive: true });
+  storeConsent(base, answer, "impeccable", keys);
+  const text = readFileSync(consentPath(base), "utf8");
+  rmSync(join(base, ".agents"), { recursive: true });
+  return text;
+}
+
+function lockLabelled(answer) {
+  const key = readFileSync(join(engine, LOCK_KEY_FILE));
+  const body = { consent: "impeccable", answer, keyId: keyIdOf(key) };
+  return `program: ${answer}\nseal: ${body.keyId} ${lockMac(body, key, space)}\n`;
+}
+
 const readings = [
-  ["allowed", "program: allowed\n", "allowed"],
-  ["refused", "program: refused", "refused"],
-  ["allowed without a newline", "program: allowed", "allowed"],
-  ["garbage", "program: maybe", "missing"],
-  ["empty", "", "missing"],
-  ["over 64 bytes", `program: allowed${" ".repeat(80)}`, "missing"],
+  ["allowed", () => sealedText("allowed"), "allowed"],
+  ["refused", () => sealedText("refused"), "refused"],
+  [
+    "allowed with CRLF line ends",
+    () => sealedText("allowed").replaceAll("\n", "\r\n"),
+    "allowed",
+  ],
+  [
+    "allowed without a newline",
+    () => sealedText("allowed").trimEnd(),
+    "allowed",
+  ],
+  ["an unsealed yes from an older kit", () => "program: allowed\n", "missing"],
+  ["an unsealed no from an older kit", () => "program: refused\n", "refused"],
+  [
+    "a refusal edited into a yes",
+    () => sealedText("refused").replace("refused", "allowed"),
+    "missing",
+  ],
+  [
+    "a yes sealed for another workspace",
+    () => sealedText("allowed", join(root, "elsewhere")),
+    "missing",
+  ],
+  [
+    "a yes sealed with another key",
+    () =>
+      sealedText("allowed", space, { engineDirs: [makeEngine("other-e", 9)] }),
+    "missing",
+  ],
+  [
+    "an unsealed no with a line after it",
+    () => "program: refused\nx",
+    "refused",
+  ],
+  [
+    "a refusal sealed for another workspace",
+    () => sealedText("refused", join(root, "elsewhere")),
+    "refused",
+  ],
+  [
+    "a refusal sealed with another key",
+    () =>
+      sealedText("refused", space, { engineDirs: [makeEngine("other-r", 9)] }),
+    "refused",
+  ],
+  [
+    "a refusal sealed with the install record's label",
+    () => lockLabelled("refused"),
+    "refused",
+  ],
+  ["a yes before a no", () => "program: allowed\nprogram: refused", "missing"],
+  [
+    "a yes sealed with the install record's label",
+    () => lockLabelled("allowed"),
+    "missing",
+  ],
+  ["garbage", () => "program: maybe", "missing"],
+  ["empty", () => "", "missing"],
+  [
+    "over 128 bytes",
+    () => `${sealedText("allowed")}${" ".repeat(80)}`,
+    "missing",
+  ],
+  [
+    "a refusal over 128 bytes",
+    () => `${sealedText("refused")}a note ${"x".repeat(200)}`,
+    "refused",
+  ],
+  ["a longer word than refused", () => "program: refusedx\n", "missing"],
 ];
 
+const linkedRefusals = [
+  ["a symlinked refusal", symlinkSync],
+  ["a hard-linked refusal", linkSync],
+];
+
+const plantAllowed = (other) => plant(sealedText("allowed"), other);
+
 const linked = [
-  [
-    "a symlinked leaf",
-    (other) => symlinkSync(plant("program: allowed\n", other), stateDir()),
-  ],
-  [
-    "a hard-linked leaf",
-    (other) => linkSync(plant("program: allowed\n", other), stateDir()),
-  ],
+  ["a symlinked leaf", (other) => symlinkSync(plantAllowed(other), stateDir())],
+  ["a hard-linked leaf", (other) => linkSync(plantAllowed(other), stateDir())],
   [
     "a symlinked state folder",
     (other) => {
-      plant("program: allowed\n", other);
+      plantAllowed(other);
       mkdirSync(join(space, ".agents"), { recursive: true });
       symlinkSync(
         join(other, ".agents", "state"),
@@ -76,7 +179,7 @@ const linked = [
   [
     "a symlinked .agents folder",
     (other) => {
-      plant("program: allowed\n", other);
+      plantAllowed(other);
       symlinkSync(join(other, ".agents"), join(space, ".agents"));
     },
   ],
@@ -85,7 +188,7 @@ const linked = [
 describe("consentState", () => {
   for (const [name, text, expected] of readings) {
     test(`${name} reads as ${expected}`, () => {
-      plant(text);
+      plant(text());
       assert.equal(consentState(space), expected);
     });
   }
@@ -96,6 +199,21 @@ describe("consentState", () => {
       assert.equal(consentState(space), "missing");
     });
   }
+
+  for (const [name, link] of linkedRefusals) {
+    test(`${name} stays refused`, posixOnly("links"), () => {
+      const other = join(root, "other");
+      link(plant(sealedText("refused"), other), stateDir());
+      assert.equal(consentState(space), "refused");
+    });
+  }
+
+  test("a consent seal never verifies as an install record", () => {
+    const [, answer, , keyId, signature] = sealedText("allowed").split(/\s+/);
+    const record = { consent: "impeccable", answer, keyId, signature };
+    const key = readFileSync(join(engine, LOCK_KEY_FILE));
+    assert.equal(isSealedBy(record, { key, workspace: space }), false);
+  });
 
   test("no file reads as missing", () => {
     assert.equal(consentState(space), "missing");
@@ -112,7 +230,7 @@ describe("consentState", () => {
     "a symlinked workspace still reads its own file",
     posixOnly("links"),
     () => {
-      plant("program: allowed\n");
+      plant(sealedText("allowed"));
       const alias = join(root, "alias");
       symlinkSync(space, alias);
       assert.equal(consentState(alias), "allowed");
@@ -126,6 +244,7 @@ describe("mca.mjs consent impeccable", () => {
     const err = [];
     const code = runConsentCommand(argv, {
       cwd: root,
+      ...engines(),
       write: (text) => out.push(text),
       writeErr: (text) => err.push(text),
     });
@@ -134,7 +253,7 @@ describe("mca.mjs consent impeccable", () => {
 
   for (const [name, text, expected] of readings) {
     test(`prints ${expected} for ${name}`, () => {
-      plant(text);
+      plant(text());
       assert.deepEqual(run(["impeccable", "--workspace", space]), {
         code: 0,
         out: `${expected}\n`,
@@ -165,6 +284,7 @@ describe("mca.mjs consent impeccable allow|refuse|clear", () => {
       ["impeccable", action, "--workspace", space],
       {
         cwd: root,
+        ...engines(),
         isTty: () => tty,
         ask: (question) => {
           asked.push(question);
@@ -178,11 +298,11 @@ describe("mca.mjs consent impeccable allow|refuse|clear", () => {
   }
 
   const answers = [
-    ["allow", "program: allowed\n", "allowed", /\nRun mca update to install/],
-    ["refuse", "program: refused\n", "refused", /^(?![\s\S]*mca update)/],
+    ["allow", "allowed", /\nRun mca update to install/],
+    ["refuse", "refused", /^(?![\s\S]*mca update)/],
   ];
 
-  for (const [action, text, state, hint] of answers) {
+  for (const [action, state, hint] of answers) {
     test(`${action} writes the answer after a typed yes`, async () => {
       mkdirSync(join(space, ".agents"));
       const result = await runWrite(action);
@@ -190,7 +310,10 @@ describe("mca.mjs consent impeccable allow|refuse|clear", () => {
       assert.match(result.out, /downloads a binary/);
       assert.match(result.out, new RegExp(`${state}\\n`));
       assert.match(result.out, hint);
-      assert.equal(readFileSync(consentFile(), "utf8"), text);
+      assert.match(
+        readFileSync(consentFile(), "utf8"),
+        new RegExp(`^program: ${state}\\nseal: [0-9a-f]{16} [0-9a-f]{64}\\n$`),
+      );
       assert.equal(consentState(space), state);
       assert.deepEqual(readdirSync(join(space, ".agents", "state")), [
         "impeccable-consent.md",
@@ -199,13 +322,13 @@ describe("mca.mjs consent impeccable allow|refuse|clear", () => {
   }
 
   test("an answer replaces the previous one", async () => {
-    plant("program: allowed\n");
+    plant(sealedText("allowed"));
     await runWrite("refuse");
     assert.equal(consentState(space), "refused");
   });
 
   test("clear removes the file after a typed yes", async () => {
-    plant("program: allowed\n");
+    plant(sealedText("allowed"));
     const result = await runWrite("clear");
     assert.equal(result.code, 0);
     assert.equal(existsSync(consentFile()), false);
@@ -244,12 +367,9 @@ describe("mca.mjs consent impeccable allow|refuse|clear", () => {
       assert.equal(result.code, 1);
       assert.match(result.err, /link/);
       assert.equal(consentState(space), "missing");
-      assert.equal(
-        readFileSync(
-          join(root, "other", ".agents", "state", "impeccable-consent.md"),
-          "utf8",
-        ),
-        "program: allowed\n",
+      assert.match(
+        readFileSync(consentPath(join(root, "other")), "utf8"),
+        /^program: allowed\n/,
       );
     });
   }
@@ -263,6 +383,15 @@ describe("mca.mjs consent impeccable allow|refuse|clear", () => {
   test("writeConsent returns null for a folder in place of the file", () => {
     mkdirSync(consentFile(), { recursive: true });
     assert.equal(writeConsent(space, "allowed"), null);
+  });
+
+  test("without a lock key nothing is recorded", async () => {
+    mkdirSync(join(space, ".agents"));
+    rmSync(join(engine, "lock.key"));
+    const result = await runWrite("allow");
+    assert.equal(result.code, 1);
+    assert.match(result.err, /no engine lock key/);
+    assert.equal(existsSync(consentFile()), false);
   });
 
   test("rejects an unknown action", async () => {
@@ -321,6 +450,7 @@ describe("consent per gated skill", () => {
       ask: () => Promise.resolve("yes"),
       write: (text) => out.push(text),
       writeErr: (text) => err.push(text),
+      ...engines(),
     };
     const args = ["design-taste-frontend", "allow", "--workspace", space];
     assert.equal(await runConsentCommand(args, deps), 0);

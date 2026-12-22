@@ -3,6 +3,7 @@ import { homedir as osHomedir } from "node:os";
 import { join } from "node:path";
 import { resolveWorkspace } from "../compiler/workspace.mjs";
 import { loadKitSafe } from "../hooks/config.mjs";
+import { readLimits } from "../statusline/store.mjs";
 import {
   configDir,
   locateSession,
@@ -113,6 +114,66 @@ function skippedLine(state) {
   return parts.length === 0 ? null : `Skipped: ${parts.join(", ")}.`;
 }
 
+const ACCOUNT_WINDOWS = [
+  {
+    name: "five_hour",
+    key: "session",
+    shareKey: "window",
+    label: "session",
+    of: "of the current session window",
+    missing: "session window % needs /usage",
+  },
+  {
+    name: "seven_day",
+    key: "week",
+    shareKey: "week",
+    label: "week",
+    of: "of the weekly limit",
+    missing: "weekly limit % needs /usage",
+  },
+];
+
+function limitPercent(share, account, { name, shareKey }) {
+  const window = account[name];
+  if (window === undefined || share[shareKey] === null) return null;
+  return Math.round(share[shareKey] * window.used_percentage * 100) / 100;
+}
+
+function accountLines(share, account) {
+  const parts = ACCOUNT_WINDOWS.map((spec) => {
+    if (account[spec.name] === undefined) return spec.missing;
+    const value = limitPercent(share, account, spec);
+    return `≈${percent(value === null ? null : value / 100)} ${spec.of}`;
+  });
+  const used = ACCOUNT_WINDOWS.filter((spec) => account[spec.name]).map(
+    (spec) =>
+      `${spec.label} ${Math.round(account[spec.name].used_percentage)}% used`,
+  );
+  return [
+    `This chat: ${parts.join(", ")}`,
+    `Estimate: this chat's share of local usage × your account's used % from the status line (${used.join(", ")}).`,
+  ];
+}
+
+function jsonAccount(share, account) {
+  const byKey = (value) =>
+    Object.fromEntries(
+      ACCOUNT_WINDOWS.map((spec) => [spec.key, value(spec) ?? null]),
+    );
+  return {
+    limitPercent: byKey((spec) => limitPercent(share, account, spec)),
+    estimate: true,
+    account: byKey(({ name }) => {
+      const window = account[name];
+      if (window === undefined) return null;
+      return {
+        usedPercent: window.used_percentage,
+        resetsAt: new Date(window.resets_at * 1000).toISOString(),
+      };
+    }),
+  };
+}
+
 function shareLine(share) {
   const week = `≈${percent(share.week)} in the last 7 days`;
   if (share.windowStart === null) {
@@ -122,7 +183,8 @@ function shareLine(share) {
   return `This chat: ${window}, ${week}; the limit % needs /usage`;
 }
 
-function jsonShare(share) {
+function jsonShare(share, account) {
+  const fresh = Object.keys(account).length > 0;
   return {
     source: "local-transcripts",
     windowStartedAt:
@@ -133,6 +195,7 @@ function jsonShare(share) {
     weekShare: share.week,
     unpricedEntries: share.unpriced,
     limitPercent: null,
+    ...(fresh ? jsonAccount(share, account) : {}),
   };
 }
 
@@ -158,7 +221,7 @@ function loadKitFor(cwd) {
   }
 }
 
-function report({ id, rows, total, chat, other, prices, share }) {
+function report({ id, rows, total, chat, other, prices, share, account }) {
   const running = rows.filter((row) => row.running).length;
   const subagents = rows.filter((row) => !row.lead).length;
   const partial = [...new Set([...chat.partial, ...other.partial])];
@@ -177,6 +240,7 @@ function report({ id, rows, total, chat, other, prices, share }) {
     skipped,
     prices,
     share,
+    account,
   };
 }
 
@@ -205,7 +269,11 @@ function textOutput(data) {
       `Ignored invalid costs.prices entries: ${data.prices.ignored.join(", ")}`,
     );
   }
-  lines.push(shareLine(data.share), FOOTER_SHARE);
+  const shareLines =
+    Object.keys(data.account).length === 0
+      ? [shareLine(data.share)]
+      : accountLines(data.share, data.account);
+  lines.push(...shareLines, FOOTER_SHARE);
   return `${lines.join("\n")}\n`;
 }
 
@@ -229,7 +297,7 @@ function jsonOutput(data) {
         overrides: data.prices.overridden,
         ignored: data.prices.ignored,
       },
-      share: jsonShare(data.share),
+      share: jsonShare(data.share, data.account),
     },
     null,
     2,
@@ -293,10 +361,16 @@ export function runCostCommand(argv, deps = {}) {
     new Set(chat.records.keys()),
     newScanState(),
   );
+  const account = readLimits({
+    env,
+    homedir: deps.homedir ?? osHomedir(),
+    now: started,
+  });
   const share = computeShare({
     chat: recordCosts(chat.records, prices),
     others: recordCosts(other.records, prices),
     now: started,
+    account,
   });
   const data = report({
     id,
@@ -306,6 +380,7 @@ export function runCostCommand(argv, deps = {}) {
     other,
     prices,
     share,
+    account,
   });
   write(values.json === true ? jsonOutput(data) : textOutput(data));
   return 0;

@@ -9,7 +9,7 @@ import {
 import { delimiter, join } from "node:path";
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { quoteSingle } from "../../scripts/guard-differential.mjs";
+import { quoteSingle } from "../../payload/core/lib/guard-check/generate.mjs";
 import { guardDriver, makeHookWorld } from "../helpers/hooks-fixture.mjs";
 import { harnessesFor, payloadsFor } from "../helpers/guard-tables.mjs";
 import { onWindows, posixOnly } from "../helpers/platform.mjs";

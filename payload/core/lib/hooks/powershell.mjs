@@ -4,6 +4,7 @@ const DASHES = /^[–—―]/;
 const BLANKS = new Set([" ", "\t", " "]);
 const REDIRECT_TOKEN = /^(?:\d|\*)?>>?$/;
 const REDIRECT_INLINE = /^(?:\d|\*)?>>?(?![>&])(.+)$/;
+const REDIRECT_LEAD = /^(?:\d|\*)?>?$/;
 
 class Unreadable extends Error {}
 
@@ -115,8 +116,14 @@ function scan(text) {
       i += 1;
     } else if (ch === ",") {
       endToken();
+      if (words.length > 0) words.at(-1).listed = true;
       i += 1;
     } else {
+      const glued =
+        ch === ">" &&
+        token !== null &&
+        (token.quoted || !REDIRECT_LEAD.test(token.text));
+      if (glued) endToken();
       const open = startToken();
       if (ch === "$") open.dollar = true;
       open.text += ch;

@@ -101,10 +101,13 @@ test(
 
 test("Antigravity hooks.json is generated exactly and stays byte-stable across re-init and upgrade", async () => {
   await world.mca(quiet);
-  assert.deepEqual(
-    world.json(".agents/hooks.json"),
-    fixtureJson("antigravity-hooks.json"),
-  );
+  assert.deepEqual(world.json(".agents/hooks.json"), {
+    ...fixtureJson("antigravity-hooks.json"),
+    helpers: {
+      planner: ["explorer", "researcher"],
+      "ui-design-specialist": ["copywriter"],
+    },
+  });
   const first = world.read(".agents/hooks.json");
   await world.mca(quiet);
   assert.equal(world.read(".agents/hooks.json"), first);
@@ -156,7 +159,7 @@ test("hooks.json keeps user groups and uninstall removes only the kit groups", a
   await world.mca(quiet);
   const merged = world.json(".agents/hooks.json");
   assert.deepEqual(merged["mine-stop"], JSON.parse(mine)["mine-stop"]);
-  assert.equal(Object.keys(merged).length, 6);
+  assert.equal(Object.keys(merged).length, 7);
   await world.mca(["uninstall", "--yes"]);
   assert.equal(world.read(".agents/hooks.json"), mine);
 });

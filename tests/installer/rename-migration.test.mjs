@@ -1,7 +1,13 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import {
+  appendFileSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import {
   clonePackage,
   makeWorld,
@@ -14,6 +20,7 @@ import {
   plantLegacyNames,
   spawnHookCli,
 } from "../helpers/legacy-workspace.mjs";
+import { posixOnly } from "../helpers/platform.mjs";
 import { LEGACY_CLI_FORWARD } from "../../payload/core/lib/legacy-names.mjs";
 
 let world;
@@ -90,6 +97,7 @@ for (const [label, flags] of MODES) {
     assert.equal(world.exists(".agents/core/bin/mca.mjs"), true);
     assertHooksResolve();
     assert.match(result.out, /restart open agent sessions/);
+    assert.match(result.out, /forwards to mca\.mjs until 0\.4\.0/);
     const lockPaths = world.lock().entries.map((entry) => entry.path);
     assert.deepEqual(
       lockPaths.filter((path) => path.includes("agency")),
@@ -164,6 +172,37 @@ test("upgrade --force moves the edited core aside and the hooks resolve", async 
   assert.equal(spawnHookCli(world, ".agents/core/bin/agency.mjs").status, 0);
 });
 
+test(
+  "an edited core whose new CLI links outside the core is not taken for the hooks' script",
+  posixOnly("links"),
+  async () => {
+    await legacyWorkspace(["--copy"]);
+    plantEditedOldCore(world);
+    world.box.write("elsewhere.mjs", "");
+    symlinkSync(
+      join(dirname(world.ws), "elsewhere.mjs"),
+      join(world.ws, ".agents/core/bin/mca.mjs"),
+    );
+    const before = snapshotTree(world.ws);
+    const result = await world.mca(["upgrade"], { packageRoot: release() });
+    assert.equal(result.code, 1, result.out);
+    assert.match(result.out, /edited copy and lacks \.agents\/core\/bin\/mca/);
+    assert.deepEqual(snapshotTree(world.ws), before);
+  },
+);
+
+test("the restart notice says so when the edited core forwards nothing", async () => {
+  await legacyWorkspace(["--copy"]);
+  appendFileSync(join(world.ws, ".agents/core/WORKFLOW.md"), "\nmy edit\n");
+  const result = await world.mca(["upgrade"], { packageRoot: release() });
+  assert.equal(result.code, 0, result.err + result.out);
+  assert.match(
+    result.out,
+    /restart open agent sessions .* your edited \.agents\/core has no forward/,
+  );
+  assert.doesNotMatch(result.out, /forwards to mca\.mjs until/);
+});
+
 test("an edited copied core that still has the new CLI is kept as a conflict", async () => {
   await world.mca([...quiet, "--copy"]);
   world.box.write("ws/.agents/core/WORKFLOW.md", "my edit\n");
@@ -176,11 +215,13 @@ test("an edited copied core that still has the new CLI is kept as a conflict", a
 test("hooks are not written when the workspace has no CLI for them to call", async () => {
   await world.mca(quiet);
   const before = world.read(".claude/settings.json");
+  const kitBefore = world.read(".agents/kit.json");
   rmSync(join(world.ws, ".agents/core"), { recursive: true, force: true });
   const result = await world.mca(["connectors", "on", "chrome-devtools"]);
   assert.notEqual(result.code, 0);
   assert.match(result.err + result.out, /HOOK_TARGET_MISSING/);
   assert.equal(world.read(".claude/settings.json"), before);
+  assert.equal(world.read(".agents/kit.json"), kitBefore);
 });
 
 test("a recorded agency-* link the user pointed elsewhere is left alone and reported", async () => {

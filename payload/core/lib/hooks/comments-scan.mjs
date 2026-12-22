@@ -20,6 +20,10 @@ const STYLES = {
   ".sql": "sql",
 };
 
+export const SCANNED_PATHSPECS = Object.keys(STYLES).map(
+  (ext) => `:(icase,glob)**/*${ext}`,
+);
+
 const ALLOWED =
   /TODO\(|FIXME\(|eslint|prettier-ignore|biome-ignore|istanbul ignore|c8 ignore|webpackChunkName|shellcheck|^#!|#\s*(?:type: ignore|noqa|pragma:|pylint:|fmt:|-\*-|mypy:|pyright:)/;
 const CAST_CODE = /\bas\s+any\b|\bas\s+unknown\b/;

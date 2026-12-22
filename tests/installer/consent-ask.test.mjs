@@ -1,23 +1,23 @@
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  consentState,
-  writeConsent,
-} from "../../payload/core/lib/state/program-consent.mjs";
 import {
   askProgramConsent,
   collectProgramConsent,
   parseAllowScripts,
   recordProgramConsent,
 } from "../../src/installer/consent-ask.mjs";
+import { consentRel } from "../../payload/core/lib/state/program-consent.mjs";
 import {
   catalogFiles,
   fakeFetcher,
   makeWorld,
   repoRoot,
   writeWebRepo,
+  readAnswer,
+  recordAnswer,
+  consentIn,
 } from "../helpers/mca-fixture.mjs";
 
 const TASTE = "design-taste-frontend";
@@ -79,8 +79,8 @@ describe("init asks once per gated skill", () => {
     ]);
     assert.match(result.out, /Impeccable's program downloads a binary/);
     assert.match(result.out, /launch Chrome, fetch from a CDN/);
-    assert.equal(consentState(world.ws, "impeccable"), "refused");
-    assert.equal(consentState(world.ws, TASTE), "allowed");
+    assert.equal(readAnswer(world, "impeccable"), "refused");
+    assert.equal(readAnswer(world, TASTE), "allowed");
     assert.equal(world.exists(`${DIR}/scripts/launch`), true);
     assert.ok(world.read(`${DIR}/SKILL.md`).includes("hooks:"));
     assert.equal(world.exists(".agents/skills/impeccable/scripts"), false);
@@ -93,7 +93,7 @@ describe("init asks once per gated skill", () => {
     const result = await initWeb(["--yes"], prompt.extra);
     assert.equal(result.code, 0, result.err);
     assert.deepEqual(turnOnAsks(prompt.questions), []);
-    assert.equal(consentState(world.ws, TASTE), "missing");
+    assert.equal(readAnswer(world, TASTE), "missing");
     assert.equal(world.exists(`${DIR}/scripts`), false);
     assert.match(result.out, /consent design-taste-frontend allow/);
   });
@@ -106,8 +106,8 @@ describe("init asks once per gated skill", () => {
     );
     assert.equal(result.code, 0, result.err);
     assert.deepEqual(turnOnAsks(prompt.questions), []);
-    assert.equal(consentState(world.ws, TASTE), "allowed");
-    assert.equal(consentState(world.ws, "impeccable"), "missing");
+    assert.equal(readAnswer(world, TASTE), "allowed");
+    assert.equal(readAnswer(world, "impeccable"), "missing");
     assert.equal(world.exists(`${DIR}/scripts/launch`), true);
   });
 
@@ -119,7 +119,7 @@ describe("init asks once per gated skill", () => {
     });
     assert.equal(result.code, 0, result.err);
     assert.deepEqual(prompt.questions, []);
-    assert.equal(consentState(world.ws, TASTE), "missing");
+    assert.equal(readAnswer(world, TASTE), "missing");
     assert.match(result.out, /run mca\.mjs consent/);
   });
 
@@ -149,7 +149,7 @@ describe("init asks once per gated skill", () => {
 describe("update asks when the answer is missing, never when it is refused", () => {
   async function installedWithoutAnswers() {
     await initWeb(["--yes"], {});
-    assert.equal(consentState(world.ws, TASTE), "missing");
+    assert.equal(readAnswer(world, TASTE), "missing");
   }
 
   test("an installed skill with no answer is asked about and then installs its scripts", async () => {
@@ -174,8 +174,8 @@ describe("update asks when the answer is missing, never when it is refused", () 
 
   test("a refused answer is not asked again", async () => {
     await installedWithoutAnswers();
-    writeConsent(world.ws, "refused", TASTE);
-    writeConsent(world.ws, "refused", "impeccable");
+    recordAnswer(world, "refused", TASTE);
+    recordAnswer(world, "refused", "impeccable");
     const prompt = answering({});
     const result = await world.mca(["update"], {
       fetcher: fetcher(),
@@ -190,7 +190,7 @@ describe("update asks when the answer is missing, never when it is refused", () 
     await installedWithoutAnswers();
     const prompt = answering({ "Turn on ": false });
     await world.mca(["update"], { fetcher: fetcher(), ...prompt.extra });
-    assert.equal(consentState(world.ws, TASTE), "refused");
+    assert.equal(readAnswer(world, TASTE), "refused");
     const again = answering({});
     await world.mca(["update"], { fetcher: fetcher(), ...again.extra });
     assert.deepEqual(turnOnAsks(again.questions), []);
@@ -204,29 +204,40 @@ describe("update asks when the answer is missing, never when it is refused", () 
       ...quiet.extra,
     });
     assert.deepEqual(turnOnAsks(quiet.questions), []);
-    assert.equal(consentState(world.ws, TASTE), "missing");
+    assert.equal(readAnswer(world, TASTE), "missing");
     const allowed = answering({});
     const result = await world.mca(
       ["update", "--yes", "--allow-scripts", TASTE],
       { fetcher: fetcher(), ...allowed.extra },
     );
     assert.equal(result.code, 0, result.err);
-    assert.equal(consentState(world.ws, TASTE), "allowed");
+    assert.equal(readAnswer(world, TASTE), "allowed");
     assert.equal(world.exists(`${DIR}/scripts/launch`), true);
   });
 
-  test("--allow-scripts does not override a refused answer", async () => {
-    await installedWithoutAnswers();
-    writeConsent(world.ws, "refused", TASTE);
-    const result = await world.mca(
-      ["update", "--yes", "--allow-scripts", TASTE],
-      { fetcher: fetcher() },
-    );
-    assert.equal(result.code, 0, result.err);
-    assert.equal(consentState(world.ws, TASTE), "refused");
-    assert.match(result.out, /already refused/);
-    assert.equal(world.exists(`${DIR}/scripts`), false);
-  });
+  const refusals = [
+    ["a refused answer", () => recordAnswer(world, "refused", TASTE)],
+    [
+      "an unsealed no from an older kit",
+      () =>
+        writeFileSync(join(world.ws, consentRel(TASTE)), "program: refused\n"),
+    ],
+  ];
+  for (const [label, refuse] of refusals) {
+    test(`--allow-scripts does not override ${label}`, async () => {
+      await installedWithoutAnswers();
+      mkdirSync(join(world.ws, ".agents", "state"), { recursive: true });
+      refuse();
+      const result = await world.mca(
+        ["update", "--yes", "--allow-scripts", TASTE],
+        { fetcher: fetcher() },
+      );
+      assert.equal(result.code, 0, result.err);
+      assert.equal(readAnswer(world, TASTE), "refused");
+      assert.match(result.out, /already refused/);
+      assert.equal(world.exists(`${DIR}/scripts`), false);
+    });
+  }
 
   test("a shell with no terminal asks nothing", async () => {
     await installedWithoutAnswers();
@@ -238,7 +249,7 @@ describe("update asks when the answer is missing, never when it is refused", () 
     });
     assert.equal(result.code, 0, result.err);
     assert.deepEqual(turnOnAsks(prompt.questions), []);
-    assert.equal(consentState(world.ws, TASTE), "missing");
+    assert.equal(readAnswer(world, TASTE), "missing");
   });
 
   test("--allow-scripts on update without a terminal is a usage error", async () => {
@@ -248,7 +259,7 @@ describe("update asks when the answer is missing, never when it is refused", () 
       interactive: false,
     });
     assert.equal(result.code, 2);
-    assert.equal(consentState(world.ws, TASTE), "missing");
+    assert.equal(readAnswer(world, TASTE), "missing");
   });
 });
 
@@ -258,6 +269,7 @@ describe("the prompt functions", () => {
 
   beforeEach(() => {
     writeWebRepo(world.box);
+    Object.assign(base, consentIn(world));
   });
 
   test("parseAllowScripts splits, trims and de-duplicates", () => {
@@ -283,7 +295,7 @@ describe("the prompt functions", () => {
       }),
       "refused",
     );
-    assert.equal(consentState(world.ws, TASTE), "missing");
+    assert.equal(readAnswer(world, TASTE), "missing");
   });
 
   for (const [label, context] of [
@@ -332,8 +344,12 @@ describe("the prompt functions", () => {
 
   test("recordProgramConsent reports a folder it cannot write", () => {
     const lines = [];
-    recordProgramConsent(world.ws, TASTE, "allowed", (line) =>
-      lines.push(line),
+    recordProgramConsent(
+      world.ws,
+      TASTE,
+      "allowed",
+      (line) => lines.push(line),
+      [world.engine],
     );
     assert.match(lines[0], /could not record the answer/);
     recordProgramConsent(world.ws, TASTE, null, (line) => lines.push(line));

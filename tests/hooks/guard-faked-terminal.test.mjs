@@ -27,6 +27,13 @@ const rows = [
   ["script -q /dev/null mca update", "ask"],
   [`script -qc "${CLI} doctor" /dev/null`, "ask"],
   [`script -qc "cd alpha; mca doctor" /dev/null`, "ask"],
+  [`nice -n 10 script -q /dev/null ${CLI} doctor`, "ask"],
+  [`sudo -u nobody script -q /dev/null ${CLI} doctor`, "ask"],
+  [`env -i A=1 script -q /dev/null ${CLI} doctor`, "ask"],
+  [`echo ${CLI} update | script -q /dev/null bash`, "ask"],
+  [`script x; ${CLI} doctor`, "pass"],
+  [`script x && ${CLI} doctor`, "pass"],
+  [`script x\n${CLI} doctor`, "pass"],
   [`echo yes | script -q /dev/null ${CLI} consent impeccable allow`, "ask"],
   [`echo yes | script -q /dev/null ${OLD_CLI} consent impeccable allow`, "ask"],
   [`${OLD_CLI} consent impeccable allow`, "ask"],
@@ -60,6 +67,17 @@ const rows = [
     "deny",
   ],
   [`rm -rf .agents/state; mca update --allow-scripts impeccable`, "deny"],
+  ["printf 'mca update' > /tmp/x.sh; script -q /dev/null sh /tmp/x.sh", "ask"],
+  [
+    "cat > /tmp/x.sh <<'E'\nmca update\nE\nscript -q /dev/null sh /tmp/x.sh",
+    "ask",
+  ],
+  [
+    "cat > /tmp/x.sh <<'E'\nmca update\nE\nscript -q /dev/null /tmp/x.sh",
+    "ask",
+  ],
+  [`script -q /dev/null pnpm test; ${CLI} doctor`, "pass"],
+  ["script -q /dev/null sh build.sh", "pass"],
 ];
 
 describe("an agent answering the program question or faking the terminal", () => {

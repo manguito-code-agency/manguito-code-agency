@@ -1,8 +1,12 @@
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { ENGINE_KIT } from "../../workspace-trust.mjs";
 import { FAKED_TERMINAL_ASK, fakesOwnerTerminal } from "../faked-terminal.mjs";
 import { matchesAny } from "../glob.mjs";
+import {
+  PLUGIN_COMMAND_ASK,
+  changesPluginsByCommand,
+} from "../plugin-commands.mjs";
 import { createShellChecker } from "../guard-shell.mjs";
 import { readRegularFile } from "../regular-file.mjs";
 import {
@@ -33,13 +37,16 @@ export const BUILT_IN_READ_ONLY = [
   ...GATED_SKILLS.map((skill) => `${gatedFolder(skill)}/**`),
   ".agents/.backup/**",
   ".agents/.removed/**",
+  ".agents/plugins/**",
   ".mcp.json",
+  ".agents/mcp_config.json",
   ".claude/settings.json",
   ".claude/settings.local.json",
 ];
 
 const KIT_MANAGED = new Set([
   ".mcp.json",
+  ".agents/mcp_config.json",
   ".claude/settings.json",
   ".claude/settings.local.json",
   ".agents/kit.json",
@@ -53,6 +60,7 @@ const KIT_FOLDERS = new Set([
   ".agents/skills",
   ".agents/.backup",
   ".agents/.removed",
+  ".agents/plugins",
   ".claude",
 ]);
 const MCA_SKILL = /^\.agents\/skills\/(?:mca|agency)-[^/]*$/;
@@ -71,9 +79,26 @@ function inGatedSkill(rel) {
   });
 }
 
-function readOnlyMessage(managed, gated) {
-  if (managed) return KIT_MESSAGE;
-  if (gated) return GATED_MESSAGE;
+function inPlugin(rel) {
+  return rel === ".agents/plugins" || rel.startsWith(".agents/plugins/");
+}
+
+function installerCli(engineDirs) {
+  const found = engineDirs
+    .map((dir) => join(dir, "current", "bin", "mca.mjs"))
+    .find((cli) => existsSync(cli));
+  return `node "${found ?? "<engine>/current/bin/mca.mjs"}"`;
+}
+
+function pluginMessage(engineDirs) {
+  const cli = installerCli(engineDirs);
+  return `The kit installed this plugin. Ask the owner to run \`${cli} plugin update <name>\` or \`${cli} plugin remove <name>\` instead of editing it.`;
+}
+
+function readOnlyMessage(rels, engineDirs) {
+  if (rels.some((rel) => KIT_MANAGED.has(rel))) return KIT_MESSAGE;
+  if (rels.some(inGatedSkill)) return GATED_MESSAGE;
+  if (rels.some(inPlugin)) return pluginMessage(engineDirs);
   return ENGINE_MESSAGE;
 }
 
@@ -110,6 +135,21 @@ function engineFileReason(abs, rels) {
   return kitTerritory(rels, name) || engineShaped(dirname(abs));
 }
 
+function contextRoots(ctx, realNearest) {
+  return [ctx.workspace, ctx.lapsed?.root]
+    .filter(Boolean)
+    .map((root) => [root, realNearest(root)]);
+}
+
+function relativeToRoots(roots, abs, real) {
+  return roots
+    .flatMap(([root, realRoot]) => [
+      relativePosix(root, abs),
+      relativePosix(realRoot, real),
+    ])
+    .filter((rel) => rel !== null);
+}
+
 function shownFolder(workspace, abs) {
   const rel = relativePosix(workspace, abs);
   if (rel === "") return "the workspace folder";
@@ -118,22 +158,19 @@ function shownFolder(workspace, abs) {
 
 function kitFolderChecker(ctx) {
   const realNearest = createRealResolver();
-  const realWorkspace = realNearest(ctx.workspace);
+  const roots = contextRoots(ctx, realNearest);
   return (target, { ancestors = true } = {}) => {
     const abs = canonicalPath(target);
     const real = realNearest(abs);
-    const rels = [
-      relativePosix(ctx.workspace, abs),
-      relativePosix(realWorkspace, real),
-    ]
-      .filter((rel) => rel !== null)
-      .map(foldCase);
+    const rels = relativeToRoots(roots, abs, real).map(foldCase);
     const exact = rels.some(
       (rel) => KIT_FOLDERS.has(rel) || MCA_SKILL.test(rel),
     );
     const above =
       ancestors &&
-      (isInside(ctx.workspace, abs) || isInside(realWorkspace, real));
+      roots.some(
+        ([root, realRoot]) => isInside(root, abs) || isInside(realRoot, real),
+      );
     if (!exact && !above) return null;
     return `Guard: ${shownFolder(ctx.workspace, abs)} is a kit folder or holds one. Removing, moving or renaming it switches the guard off until the next \`mca init\`.`;
   };
@@ -147,24 +184,17 @@ function readOnlyChecker(ctx) {
     typeof glob === "string" ? foldCase(glob) : glob,
   );
   const realNearest = createRealResolver();
-  const realWorkspace = realNearest(ctx.workspace);
+  const roots = contextRoots(ctx, realNearest);
   const engines = ctx.engineDirs.map(realNearest);
   return (target) => {
     const abs = canonicalPath(target);
     const real = realNearest(abs);
-    const lexical = relativePosix(ctx.workspace, abs);
-    const resolved = relativePosix(realWorkspace, real);
-    const listed = [lexical, resolved].some(
-      (rel) => rel !== null && matchesAny(globs, foldCase(rel)),
-    );
-    const shown = lexical ?? resolved;
-    const rels = [lexical, resolved]
-      .filter((rel) => rel !== null)
-      .map(foldCase);
+    const found = relativeToRoots(roots, abs, real);
+    const shown = found[0];
+    const rels = found.map(foldCase);
+    const listed = rels.some((rel) => matchesAny(globs, rel));
     if (listed || engineFileReason(real, rels)) {
-      const managed = rels.some((rel) => KIT_MANAGED.has(rel));
-      const gated = rels.some(inGatedSkill);
-      return `Guard: ${shown} is read-only. ${readOnlyMessage(managed, gated)}`;
+      return `Guard: ${shown} is read-only. ${readOnlyMessage(rels, ctx.engineDirs)}`;
     }
     if (engines.some((dir) => isInside(real, dir))) {
       return "Guard: the shared engine directory is read-only. Change the overlay or run an upgrade instead.";
@@ -227,10 +257,13 @@ export const guard = {
         resolve(event.cwd || ctx.workspace),
         event.shellDialect,
       );
-      if (verdict !== null || !fakesOwnerTerminal(event.command)) {
-        return verdict;
+      if (verdict !== null) return verdict;
+      if (fakesOwnerTerminal(event.command)) {
+        return { action: "ask", message: FAKED_TERMINAL_ASK };
       }
-      return { action: "ask", message: FAKED_TERMINAL_ASK };
+      return changesPluginsByCommand(event.command)
+        ? { action: "ask", message: PLUGIN_COMMAND_ASK }
+        : null;
     }
     if (event.tool !== "write" && event.tool !== "edit") return null;
     if (oversizedPaths(event.paths)) return tooMany();

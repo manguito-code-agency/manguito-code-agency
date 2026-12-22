@@ -1,7 +1,7 @@
 {
   "PreToolUse": [
     {
-      "matcher": "Bash|PowerShell|Monitor|Write|Edit|MultiEdit|NotebookEdit|AskUserQuestion|mcp__.*",
+      "matcher": "Bash|PowerShell|Monitor|Write|Edit|MultiEdit|NotebookEdit|AskUserQuestion|^Agent$|^Task$|mcp__.*",
       "hooks": [
         {
           "type": "command",

@@ -6,6 +6,9 @@ import {
   extractBlock,
   hasLine,
 } from "../compiler/managed-block.mjs";
+import { isPathRulePath, planPathRules } from "../compiler/path-rules.mjs";
+import { enabledTargets } from "../compiler/targets/index.mjs";
+import { installedPlugins } from "./plugin-output.mjs";
 
 const ANTIGRAVITY_CAP_BYTES = 24 * 1024;
 
@@ -38,7 +41,7 @@ export function checkGenerated(add, { ws, lock }) {
   const missing = [];
   for (const entry of lock.entries) {
     if (entry.mode !== "created" || Array.isArray(entry.keys)) continue;
-    if (blockFiles.includes(entry.path)) continue;
+    if (blockFiles.includes(entry.path) || isPathRulePath(entry.path)) continue;
     const abs = join(ws, entry.path);
     if (!existsSync(abs)) missing.push(entry.path);
     else if (sha256(readFileSync(abs)) !== entry.sha256)
@@ -49,6 +52,61 @@ export function checkGenerated(add, { ws, lock }) {
   } else if (edited.length > 0) {
     add("generated", "warn", `locally edited: ${edited.join(", ")}`);
   } else add("generated", "ok", "generated files match the lock");
+}
+
+function ruleDrift(entry) {
+  if (entry.skip) return entry.skip;
+  if (entry.existing === null) return "missing";
+  const current = entry.existing.replaceAll("\r\n", "\n");
+  return current === entry.content ? null : "out of date";
+}
+
+function pluginRuleInput(ctx) {
+  const plugins = installedPlugins(ctx);
+  if (plugins === null) return {};
+  const held = new Set(plugins.held.map((plugin) => plugin.name));
+  const keep = ctx.lock.entries
+    .filter((entry) => held.has(entry.plugin))
+    .map((entry) => entry.path);
+  return { provided: plugins.pathRules, keep: new Set(keep) };
+}
+
+export function checkPathRules(add, ctx) {
+  const { ws, kit } = ctx;
+  let plan;
+  let targets;
+  try {
+    targets = enabledTargets(kit);
+    plan = planPathRules({ root: ws, targets, ...pluginRuleInput(ctx) });
+  } catch (error) {
+    add("path-rules", "fail", error.message);
+    return;
+  }
+  const refused = plan.entries
+    .filter((entry) => entry.refused)
+    .map((entry) => `${entry.path} (${entry.skip})`);
+  if (refused.length > 0) {
+    add("path-rules", "fail", refused.join("; "));
+    return;
+  }
+  const drift = [
+    ...plan.entries.map((entry) => [entry.path, ruleDrift(entry)]),
+    ...plan.removals.map((stale) => [stale.path, "source is gone"]),
+  ]
+    .filter(([, why]) => why !== null)
+    .map(([path, why]) => `${path} (${why})`);
+  if (drift.length > 0) {
+    add("path-rules", "warn", `${drift.join("; ")}; run mca sync`);
+    return;
+  }
+  const unscoped = targets.some((target) => target.id === "claude")
+    ? plan.rules.filter((rule) => rule.patterns.length === 0)
+    : [];
+  const note =
+    unscoped.length === 0
+      ? ""
+      : `; no paths, so Claude Code does not get: ${unscoped.map((rule) => rule.name).join(", ")}`;
+  add("path-rules", "ok", `${plan.rules.length} path rules in place${note}`);
 }
 
 export function checkMarkdown(add, { ws, kit }) {

@@ -19,5 +19,6 @@ description: Cheap codebase lookups through the explorer role. Finds where somet
 ## Rules
 
 - Explorer never edits and never runs build or test commands.
+- Explorer looks at repos only. A web question goes to `researcher`, with a brief that holds the question and no repo or workspace text.
 - Never load a whole state folder. Point at the file you need.
 - The report lists every fact found, ranked, with the path first.

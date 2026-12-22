@@ -568,6 +568,7 @@ function holdsNested(tokens, nested, understood) {
 
 function gitCallOf(stripped, state, ctx) {
   const body = stripped.tokens;
+  if (stripped.fed === true) return null;
   if (body.length === 0 || programName(body[0]) !== "git") return null;
   return readGit(
     plainArgs(body.slice(1)),

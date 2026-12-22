@@ -567,6 +567,7 @@ test("kit.json antigravity tool names are the verified set", () => {
     "edit_file",
     "run_command",
     "search_web",
+    "read_url_content",
     "invoke_subagent",
     "send_message",
     "manage_task",

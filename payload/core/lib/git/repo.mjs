@@ -83,7 +83,7 @@ function filterDrivers(repo) {
   for (const key of keys.out.split("\0").filter(Boolean)) {
     const rest = key.slice("filter.".length);
     const dot = rest.lastIndexOf(".");
-    if (dot > 0) names.add(rest.slice(0, dot));
+    if (dot >= 0) names.add(rest.slice(0, dot));
   }
   return { ok: true, names: [...names] };
 }

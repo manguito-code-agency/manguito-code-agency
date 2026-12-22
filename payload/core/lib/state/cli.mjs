@@ -5,6 +5,7 @@ import {
   GATED_SKILLS,
   PROGRAM_FACTS,
   clearConsent,
+  consentEngines,
   consentState,
   isGatedSkill,
   writeConsent,
@@ -34,6 +35,10 @@ async function askTyped(question) {
   }
 }
 
+function enginesFrom(deps) {
+  return deps.engineDirs ?? consentEngines(deps.env, deps.homedir);
+}
+
 async function runConsentWrite(action, workspace, skill, deps) {
   const write = deps.write ?? ((text) => process.stdout.write(text));
   const writeErr = deps.writeErr ?? ((text) => process.stderr.write(text));
@@ -52,17 +57,19 @@ async function runConsentWrite(action, workspace, skill, deps) {
     writeErr("Nothing changed: the answer was not yes.\n");
     return 1;
   }
+  const engines = { engineDirs: enginesFrom(deps) };
   const done =
     action === "clear"
       ? clearConsent(workspace, skill)
-      : writeConsent(workspace, ANSWER_BY_ACTION[action], skill) !== null;
+      : writeConsent(workspace, ANSWER_BY_ACTION[action], skill, engines) !==
+        null;
   if (!done) {
     writeErr(
-      "Refused: .agents, .agents/state or the consent file is a link or not a regular file.\n",
+      "Refused: .agents, .agents/state or the consent file is a link or not a regular file, or no engine lock key was found (run mca init, or set MCA_ENGINE_HOME).\n",
     );
     return 1;
   }
-  write(`${consentState(workspace, skill)}\n`);
+  write(`${consentState(workspace, skill, engines)}\n`);
   if (action === "allow") {
     write(`Run mca update to install ${skill}'s program.\n`);
   }
@@ -88,7 +95,8 @@ export function runConsentCommand(argv, deps = {}) {
   }
   const workspace = resolveWorkspace({ workspace: values.workspace, cwd });
   if (writing) return runConsentWrite(action, workspace, program, deps);
-  write(`${consentState(workspace, program)}\n`);
+  const engines = { engineDirs: enginesFrom(deps) };
+  write(`${consentState(workspace, program, engines)}\n`);
   return 0;
 }
 

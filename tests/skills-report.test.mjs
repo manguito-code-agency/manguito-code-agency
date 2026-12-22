@@ -31,6 +31,8 @@ const diagram = readFileSync(
 
 const required = [
   ["has the sections", /^## Style$/m],
+  ["names who runs it", /^## Who runs it$\n\n`report-writer`/m],
+  ["hands off a pdf", /pdf handoff[\s\S]*mca\.mjs report pdf <file>/],
   ["runs check", /mca\.mjs report check/],
   ["runs open", /mca\.mjs report open/],
   ["writes under reports", /\.agents\/state\/reports\//],
@@ -70,6 +72,20 @@ const required = [
 for (const [label, pattern] of required) {
   test(`mca-report ${label}`, () => {
     assert.match(body, pattern);
+  });
+}
+
+for (const file of [
+  "skills/mca-report/SKILL.md",
+  "skills/mca-improve-design/SKILL.md",
+  "core/WORKFLOW.md",
+  "core/roles/planner.md",
+]) {
+  test(`${file} routes report pages to report-writer`, () => {
+    assert.match(
+      readFileSync(join(root, "payload", file), "utf8"),
+      /`report-writer`/,
+    );
   });
 }
 

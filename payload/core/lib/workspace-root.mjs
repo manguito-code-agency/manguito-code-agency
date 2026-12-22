@@ -1,7 +1,14 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isPlainFile, INPUT_KIT } from "./safe-path.mjs";
-import { isRegisteredWorkspace } from "./workspace-trust.mjs";
+import { readVerifiedLock } from "./lock-verify.mjs";
+import {
+  isRegisteredWorkspace,
+  listedIn,
+  namedEngine,
+  registryMissing,
+  registryUnreadable,
+} from "./workspace-trust.mjs";
 import { CORE_REL, integrityProblem } from "./workspace-integrity.mjs";
 import { canonicalPath } from "./canonical-path.mjs";
 
@@ -85,14 +92,51 @@ function lapse(reason) {
   return { trusted: false, reason };
 }
 
+function insideGit(gitRoot) {
+  return `${join(gitRoot, ".git")} puts this workspace inside a git repository; move that .git away, or move the workspace out of the repository`;
+}
+
+function engineNamedBy(dir, engineDir) {
+  const named = namedEngine(dir);
+  return named !== null && realOrNull(named) === realOrNull(engineDir);
+}
+
+function sealedBy(dir, engineDir) {
+  return readVerifiedLock(dir, [engineDir]).state === "verified";
+}
+
+function cannotCheck(dir, engineDir) {
+  if (registryMissing(engineDir)) return sealedBy(dir, engineDir);
+  return (
+    registryUnreadable(engineDir) &&
+    (engineNamedBy(dir, engineDir) || sealedBy(dir, engineDir))
+  );
+}
+
+function lostRecord(dir, engineDirs) {
+  if (!existsSync(join(dir, ".agents"))) return null;
+  if (engineDirs.some((engine) => listedIn(dir, engine))) {
+    return "the engine lists this workspace, but .agents/kit.json is missing, unreadable or names no engine it can use; restore it, or run mca init";
+  }
+  return engineDirs.some((engine) => cannotCheck(dir, engine))
+    ? "the engine's workspaces.json cannot be read, so this workspace cannot be checked; repair it, or run mca init"
+    : null;
+}
+
 export function trustVerdict(dir, { coreDir, engineDirs } = {}) {
-  if (!isPlainFile(dir, INPUT_KIT) || findGitRoot(dir) !== null) {
-    return SILENT;
+  const hasKit = isPlainFile(dir, INPUT_KIT);
+  if (engineDirs === undefined) {
+    return hasKit && findGitRoot(dir) === null ? { trusted: true } : SILENT;
   }
-  if (engineDirs === undefined) return { trusted: true };
-  if (!engineDirs.some((engine) => isRegisteredWorkspace(dir, engine))) {
-    return SILENT;
+  if (
+    !hasKit ||
+    !engineDirs.some((engine) => isRegisteredWorkspace(dir, engine))
+  ) {
+    const problem = lostRecord(dir, engineDirs);
+    return problem === null ? SILENT : lapse(problem);
   }
+  const gitRoot = findGitRoot(dir);
+  if (gitRoot !== null) return lapse(insideGit(gitRoot));
   const nested = findKitGit(dir);
   if (nested !== null) return lapse(`${nested} is its own git repository`);
   if (!coreMatches(dir, coreDir)) {

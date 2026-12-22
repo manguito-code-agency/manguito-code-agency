@@ -175,6 +175,86 @@
       "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
       "autoInstall": true,
       "default": false
+    },
+    {
+      "name": "accessibility",
+      "repo": "addyosmani/web-quality-skills",
+      "path": "skills/accessibility",
+      "license": "MIT",
+      "stacks": ["web-ui"],
+      "commit": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
+      "autoInstall": true,
+      "default": false
+    },
+    {
+      "name": "kb-mobile-accessibility",
+      "repo": "Community-Access/accessibility-agents",
+      "path": "skills/kb-mobile-accessibility",
+      "license": "MIT",
+      "stacks": ["expo", "react-native"],
+      "commit": "a538edc9edfb98cdd8bae96d6b79542874b478f7",
+      "autoInstall": true,
+      "default": false
+    },
+    {
+      "name": "ux-copy",
+      "repo": "anthropics/knowledge-work-plugins",
+      "path": "design/skills/ux-copy",
+      "license": "Apache-2.0",
+      "stacks": ["ui"],
+      "commit": "f25a35d97b8f776bae5361a19172c4d23b7694d6",
+      "autoInstall": true,
+      "default": false
+    },
+    {
+      "name": "copywriting",
+      "repo": "coreyhaines31/marketingskills",
+      "path": "skills/copywriting",
+      "license": "MIT",
+      "stacks": ["web-ui"],
+      "commit": "913b9028f33948979784d5fe012f604d42eb9b7c",
+      "autoInstall": true,
+      "default": false
+    },
+    {
+      "name": "copy-editing",
+      "repo": "coreyhaines31/marketingskills",
+      "path": "skills/copy-editing",
+      "license": "MIT",
+      "stacks": ["web-ui"],
+      "commit": "913b9028f33948979784d5fe012f604d42eb9b7c",
+      "autoInstall": true,
+      "default": false
+    },
+    {
+      "name": "seo-audit",
+      "repo": "coreyhaines31/marketingskills",
+      "path": "skills/seo-audit",
+      "license": "MIT",
+      "stacks": ["web-ui"],
+      "commit": "913b9028f33948979784d5fe012f604d42eb9b7c",
+      "autoInstall": true,
+      "default": false
+    },
+    {
+      "name": "schema",
+      "repo": "coreyhaines31/marketingskills",
+      "path": "skills/schema",
+      "license": "MIT",
+      "stacks": ["web-ui"],
+      "commit": "913b9028f33948979784d5fe012f604d42eb9b7c",
+      "autoInstall": true,
+      "default": false
+    },
+    {
+      "name": "seo",
+      "repo": "addyosmani/web-quality-skills",
+      "path": "skills/seo",
+      "license": "MIT",
+      "stacks": ["web-ui"],
+      "commit": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
+      "autoInstall": true,
+      "default": false
     }
   ]
 }

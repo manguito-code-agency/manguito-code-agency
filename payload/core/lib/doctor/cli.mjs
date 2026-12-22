@@ -21,10 +21,11 @@ function readLockFile(workspace, engineDirs) {
     state: verified.state,
     engineVersion: lock.engineVersion ?? null,
     entries: lock.entries ?? [],
+    plugins: lock.plugins ?? [],
   };
 }
 
-export function runDoctorCommand(argv, env = process.env) {
+export async function runDoctorCommand(argv, env = process.env) {
   const { values } = parseArgs({
     args: argv,
     options: { workspace: { type: "string" } },
@@ -64,13 +65,14 @@ export function runDoctorCommand(argv, env = process.env) {
     });
   }
   checks.push(
-    ...runWorkspaceChecks({
+    ...(await runWorkspaceChecks({
       ws: workspace,
       kit,
       lock,
       homedir: homeDir,
       currentVersion,
-    }),
+      env,
+    })),
   );
   process.stdout.write(`${formatChecks(checks).join("\n")}\n`);
   return hasFailure(checks) ? 1 : 0;

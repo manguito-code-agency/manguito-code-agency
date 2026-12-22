@@ -77,6 +77,13 @@ export function copyIsClean(abs, entry, source) {
 
 export const CORE_REL = ".agents/core";
 
+export function foreignDetail(rel) {
+  const plain = "exists and is not a kit link; left alone";
+  return /^\.(?:agents|claude)\/skills\/mca-/.test(rel)
+    ? `${plain}. It is not the kit's skill: no role loads it, though a harness still may; read it, then move it aside and run mca init`
+    : plain;
+}
+
 const KIT_LINK_TAIL = /(?:^|\/)current\/payload\/(?:core|skills\/[^/]+)\/?$/;
 
 function endsInKitPayload(target) {

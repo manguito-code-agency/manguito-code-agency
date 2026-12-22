@@ -281,7 +281,7 @@ describe("the cmd reader", () => {
   ];
   for (const [name, args, expected] of commands) {
     test(`command: ${name}`, () => {
-      assert.deepEqual(cmdScripts(args), expected);
+      assert.deepEqual([...cmdScripts(args)], expected);
     });
   }
 
@@ -354,6 +354,7 @@ describe("a device-prefixed write reaches the writer check", () => {
     removalDenied: () => false,
     kitFolderReason: () => null,
     checkGit: () => null,
+    checkDownloads: () => null,
     tick: () => {},
     settle: (run) => run(),
     withPhantom: (_flag, run) => run(),
@@ -402,14 +403,17 @@ describe("the cmd reader stays linear", () => {
     ["many deletes", (size) => () => readCmd("del a & ".repeat(size / 8))],
     ["a long command word", (size) => () => readCmd(`${big(size)}.exe x`)],
     ["a long program path", (size) => () => programName(`${big(size)}\\x.exe`)],
-    ["many switches", (size) => () => cmdScripts(Array(size / 2).fill("/q"))],
+    [
+      "many switches",
+      (size) => () => [...cmdScripts(Array(size / 2).fill("/q"))],
+    ],
     [
       "a long run of glued switches",
-      (size) => () => cmdScripts(["/q".repeat(size / 2)]),
+      (size) => () => [...cmdScripts(["/q".repeat(size / 2)])],
     ],
     [
       "a long run of valued switches",
-      (size) => () => cmdScripts([`${"/e:".repeat(size / 3)}x`]),
+      (size) => () => [...cmdScripts([`${"/e:".repeat(size / 3)}x`])],
     ],
     [
       "a long glued builtin",
@@ -422,7 +426,7 @@ describe("the cmd reader stays linear", () => {
     ["a long unknown glued name", (size) => () => readCmd(`${big(size)},x y`)],
     [
       "a long glued command",
-      (size) => () => cmdScripts([`/c${big(size)}`, "x"]),
+      (size) => () => [...cmdScripts([`/c${big(size)}`, "x"])],
     ],
     [
       "a long device path with a star",

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   basename,
   dirname,
@@ -47,6 +47,32 @@ function registeredPaths(engineDir) {
     .filter((path) => typeof path === "string" && isAbsolute(path));
 }
 
+export function registryMissing(engineDir) {
+  return !existsSync(join(engineDir, "workspaces.json"));
+}
+
+export function registryUnreadable(engineDir) {
+  if (registryMissing(engineDir)) return false;
+  const registry = readObject(join(engineDir, "workspaces.json"));
+  if (!Array.isArray(registry?.workspaces)) return true;
+  if (!Number.isInteger(registry.schema) || registry.schema > 1) return true;
+  return (
+    registry.workspaces.length > 0 && registeredPaths(engineDir).length < 1
+  );
+}
+
+export function listedIn(workspace, engineDir) {
+  const real = realOrNull(workspace);
+  if (real === null) return false;
+  return registeredPaths(engineDir).some((path) => realOrNull(path) === real);
+}
+
+export function namedEngine(workspace) {
+  const home = readObject(join(workspace, ".agents", "kit.json"))?.engine?.home;
+  if (typeof home !== "string" || home === "") return null;
+  return resolve(workspace, home);
+}
+
 function nested(child, root) {
   const rel = relative(root, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`));
@@ -81,13 +107,12 @@ export function trustedEngineDirs({ env, homedir, coreDir }) {
 }
 
 export function isRegisteredWorkspace(workspace, engineDir) {
-  const kit = readObject(join(workspace, ".agents", "kit.json"));
-  const home = kit?.engine?.home;
-  if (typeof home !== "string" || home === "") return false;
+  const home = namedEngine(workspace);
+  if (home === null) return false;
   const engine = realOrNull(engineDir);
   const real = realOrNull(workspace);
   if (engine === null || real === null) return false;
   if (nested(engine, real) || nested(real, engine)) return false;
-  if (realOrNull(resolve(workspace, home)) !== engine) return false;
-  return registeredPaths(engine).some((path) => realOrNull(path) === real);
+  if (realOrNull(home) !== engine) return false;
+  return listedIn(workspace, engine);
 }

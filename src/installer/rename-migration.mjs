@@ -1,6 +1,11 @@
 import { join } from "node:path";
-import { classifyLink, payloadSource } from "./links.mjs";
-import { LEGACY_SKILL_PATH } from "../../payload/core/lib/legacy-names.mjs";
+import { CORE_REL, classifyLink, payloadSource } from "./links.mjs";
+import {
+  LEGACY_CLI_FORWARD,
+  LEGACY_CLI_REL,
+  LEGACY_SKILL_PATH,
+} from "../../payload/core/lib/legacy-names.mjs";
+import { readRegularFile } from "../../payload/core/lib/hooks/regular-file.mjs";
 
 function retireSkills(session) {
   const { ws, manifest, report, locked, engineRoot } = session;
@@ -27,10 +32,19 @@ function retireSkills(session) {
   return removed;
 }
 
+function restartNotice(ws) {
+  const forward = readRegularFile(
+    join(ws, LEGACY_CLI_REL),
+    LEGACY_CLI_FORWARD.length,
+  );
+  if (forward === LEGACY_CLI_FORWARD) {
+    return `restart open agent sessions in ${ws}; they still call agency.mjs, which forwards to mca.mjs until 0.4.0`;
+  }
+  return `restart open agent sessions in ${ws} now; they still call agency.mjs, and your edited ${CORE_REL} has no forward from it to mca.mjs, so they may run an old CLI or none`;
+}
+
 export function retireRenamed(session) {
   if (retireSkills(session)) {
-    session.report.notice(
-      `restart open agent sessions in ${session.ws}; they still call agency.mjs, which forwards to mca.mjs until 0.3.0`,
-    );
+    session.report.notice(restartNotice(session.ws));
   }
 }

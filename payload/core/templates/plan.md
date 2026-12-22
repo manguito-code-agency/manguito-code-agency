@@ -3,6 +3,7 @@
 Topic: `<kebab-case-topic>`
 Status: draft | approved | building | done
 Target repos: `<repo>`
+Lookups run: <role> — <question> (<n>), optional
 
 ## Goal
 

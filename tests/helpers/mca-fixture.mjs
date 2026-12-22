@@ -13,14 +13,24 @@ import { fileURLToPath } from "node:url";
 import { run } from "../../src/cli.mjs";
 import { InstallerError } from "../../src/installer/confine.mjs";
 import { snapshotPackage } from "../../src/installer/engine.mjs";
+import { STATUSLINE_QUESTION } from "../../src/installer/statusline.mjs";
 import {
   GATED_SKILLS,
+  consentState,
   writeConsent,
 } from "../../payload/core/lib/state/program-consent.mjs";
 import { makeSandbox } from "./installer-fixture.mjs";
 
-export function answerProgramConsent(ws, answer) {
-  for (const skill of GATED_SKILLS) writeConsent(ws, answer, skill);
+export const consentIn = (world) => ({ engineDirs: [world.engine] });
+
+export const recordAnswer = (world, answer, skill) =>
+  writeConsent(world.ws, answer, skill, consentIn(world));
+
+export const readAnswer = (world, skill) =>
+  consentState(world.ws, skill, consentIn(world));
+
+export function answerProgramConsent(world, answer) {
+  for (const skill of GATED_SKILLS) recordAnswer(world, answer, skill);
 }
 
 export const repoRoot = join(
@@ -42,6 +52,14 @@ const noNetwork = {
   },
 };
 
+function declineStatusLine(confirm) {
+  if (confirm === undefined) return undefined;
+  return (question, options) =>
+    question === STATUSLINE_QUESTION
+      ? Promise.resolve(false)
+      : confirm(question, options);
+}
+
 export function makeWorld({
   repos = ["alpha", "beta"],
   workspace = "ws",
@@ -59,19 +77,25 @@ export function makeWorld({
     engine,
     ws,
     ws2: null,
-    async mca(argv, extra = {}) {
+    async mca(argv, { askStatusLine = false, ...extra } = {}) {
       const out = [];
       const err = [];
       const code = await run(argv, {
-        env: { MCA_ENGINE_HOME: engine },
+        env: { MCA_ENGINE_HOME: engine, MCA_HOOKS_DIR: box.path("hooks") },
+        fetch: async () => globalThis.Response.json([]),
         cwd: ws,
         homedir: home,
         stdout: (line) => out.push(line),
         stderr: (line) => err.push(line),
-        confirm: async () => true,
+        confirm: askStatusLine
+          ? async () => true
+          : declineStatusLine(async () => true),
         fetcher: noNetwork,
         pathOptions: { pathEnv: "" },
         ...extra,
+        ...(askStatusLine || !("confirm" in extra)
+          ? {}
+          : { confirm: declineStatusLine(extra.confirm) }),
       });
       return { code, out: out.join("\n"), err: err.join("\n") };
     },
@@ -163,6 +187,16 @@ export function clonePackage(box, { version = "9.9.9", roleNote, lists } = {}) {
   }
   return dest;
 }
+
+export const anySkillFetcher = {
+  async fetch() {
+    const content = Buffer.from(SKILL_BODY);
+    return [{ path: "SKILL.md", content, executable: false }];
+  },
+  async head() {
+    throw new Error("unexpected network fetch in a test");
+  },
+};
 
 export const SKILL_BODY =
   "---\nname: demo\ndescription: demo skill\n---\nbody\n";

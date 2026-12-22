@@ -34,7 +34,7 @@
       "write": ["write_file"],
       "edit": ["edit_file"],
       "shell": ["run_command"],
-      "web": ["search_web"],
+      "web": ["search_web", "read_url_content"],
       "agents": ["invoke_subagent", "send_message", "manage_task"]
     }
   },
@@ -93,12 +93,14 @@
         ".agents/hooks.json",
         ".agents/.backup/**",
         ".mcp.json",
+        ".agents/mcp_config.json",
         ".claude/settings.json",
         ".claude/settings.local.json"
       ],
       "noGitInit": ["."]
     },
     "memory": { "enabled": true },
+    "diagrams": { "enabled": true },
     "checklist": {
       "enabled": true,
       "humanPlanDir": ".agents/state/human-plan",
@@ -107,10 +109,15 @@
     "notify": { "enabled": false, "command": "", "minSeconds": 120 },
     "staleChat": { "enabled": true, "idleMinutes": 60, "minTokens": 150000 },
     "ownerAsk": { "enabled": true },
+    "helpers": { "enabled": true },
     "commitMessage": { "enabled": true },
     "placement": { "enabled": true, "kinds": [] }
   },
   "memory": { "claudeAutoMemory": "off" },
+  "plugins": {
+    "registry": { "org": "manguito-code-agency", "topic": "mca-plugin" },
+    "declined": []
+  },
   "connectors": [
     {
       "name": "chrome-devtools",

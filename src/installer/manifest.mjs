@@ -35,6 +35,8 @@ function normalizeEntry(entry) {
   const listed = {};
   if (entry.items) listed.items = entry.items;
   if (entry.declined) listed.declined = entry.declined;
+  if (entry.plugin) listed.plugin = entry.plugin;
+  if (entry.pluginRules) listed.pluginRules = entry.pluginRules;
   return {
     path: entry.path,
     mode: entry.mode,
@@ -108,6 +110,9 @@ export function createManifest(lock = emptyLock()) {
   const thirdParty = new Map(
     lock.thirdParty.map((entry) => [entry.name, entry]),
   );
+  const plugins = new Map(
+    (lock.plugins ?? []).map((entry) => [entry.name, entry]),
+  );
   const state = { engineVersion: lock.engineVersion };
   let inputs = { ...lock.inputs };
   let settings = { ...lock.settings };
@@ -149,6 +154,11 @@ export function createManifest(lock = emptyLock()) {
     thirdPartyRemove: (name) => thirdParty.delete(name),
     thirdPartyList: () =>
       [...thirdParty.values()].sort((a, b) => byName(a.name, b.name)),
+    pluginGet: (name) => plugins.get(name),
+    pluginUpsert: (entry) => plugins.set(entry.name, entry),
+    pluginRemove: (name) => plugins.delete(name),
+    pluginList: () =>
+      [...plugins.values()].sort((a, b) => byName(a.name, b.name)),
     serialize(seal) {
       const body = {
         schema: LOCK_SCHEMA,
@@ -156,6 +166,7 @@ export function createManifest(lock = emptyLock()) {
         entries: this.list(),
         thirdParty: this.thirdPartyList(),
       };
+      if (plugins.size > 0) body.plugins = this.pluginList();
       if (Object.keys(inputs).length > 0) body.inputs = inputs;
       if (Object.keys(settings).length > 0) body.settings = settings;
       return `${JSON.stringify(seal(body), null, 2)}\n`;

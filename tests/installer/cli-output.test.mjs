@@ -47,10 +47,10 @@ beforeEach(() => {
 
 afterEach(() => world.cleanup());
 
-function tty(env = {}, platform = "linux") {
+function tty(env = {}, platform = "linux", columns = 100) {
   const writes = [];
   const timers = makeTimers();
-  const stream = makeStream({ writes });
+  const stream = makeStream({ writes, columns });
   const run = (argv, extra = {}) =>
     world.mca(argv, {
       terminal: { stream, env, timers, platform },
@@ -240,7 +240,7 @@ describe("TTY output", () => {
     assert.ok(
       text.indexOf("manguito-code-agency ") < text.indexOf("Workspace: "),
     );
-    assert.match(text, /roles 16/);
+    assert.match(text, /roles 21/);
   });
 
   test("status still prints its banner when an overlay role is malformed", async () => {
@@ -250,7 +250,7 @@ describe("TTY output", () => {
     const result = await term.run(["status"]);
     assert.equal(result.code, 0, result.err);
     const text = plain(term.text());
-    assert.match(text, /roles 16/);
+    assert.match(text, /roles 21/);
     assert.match(text, /Workspace: /);
   });
 
@@ -342,7 +342,7 @@ describe("TTY upgrade, rollback and update --all", () => {
     test(`${name} shows a check mark per step and leaves no timer running`, async () => {
       await world.mca(quiet);
       await prepare();
-      const term = tty();
+      const term = tty({}, "linux", 500);
       const result = await term.run(argv, extra);
       assert.equal(result.code, 0, result.err);
       const text = plain(term.text());

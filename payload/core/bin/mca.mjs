@@ -4,7 +4,15 @@ import { runMemoryCommand, usage as memoryUsage } from "../lib/memory/cli.mjs";
 import { runDoctorCommand, usage as doctorUsage } from "../lib/doctor/cli.mjs";
 import { runCostCommand, usage as costUsage } from "../lib/cost/cli.mjs";
 import { runGitCommand, usage as gitUsage } from "../lib/git/cli.mjs";
+import {
+  runGuardCommand,
+  usage as guardUsage,
+} from "../lib/guard-check/cli.mjs";
 import { runReportCommand, usage as reportUsage } from "../lib/report/cli.mjs";
+import {
+  runCaptureCommand,
+  usage as captureUsage,
+} from "../lib/capture/cli.mjs";
 import {
   askedUsage,
   parkUsage,
@@ -19,7 +27,18 @@ import {
   impeccableUsage,
   runImpeccableCommand,
 } from "../lib/state/impeccable-run.mjs";
+import { runLaneCommand, usage as laneUsage } from "../lib/lanes/cli.mjs";
 import { stripUnprintable } from "../lib/printable.mjs";
+import {
+  HOOK_USAGE,
+  PLUGIN_USAGE,
+  runPluginCommand,
+  runPluginHook,
+} from "../lib/plugins/runner.mjs";
+import {
+  runStatuslineCommand,
+  usage as statuslineUsage,
+} from "../lib/statusline/cli.mjs";
 import { sync } from "../lib/compiler/sync.mjs";
 import { resolveWorkspace } from "../lib/compiler/workspace.mjs";
 import {
@@ -29,7 +48,7 @@ import {
   usage as hookUsage,
 } from "../lib/hooks/cli.mjs";
 
-const usage = `Usage: mca.mjs sync [--workspace <dir>]\n       ${doctorUsage}\n       ${hookUsage.split("\n").join("\n       ")}\n       ${memoryUsage.split("\n").join("\n       ")}\n       ${reportUsage.split("\n").join("\n       ")}\n       ${consentUsage}\n       ${costUsage}\n       ${seeYaUsage}\n       ${parkUsage}\n       ${askedUsage}\n       ${gitUsage}\n       ${impeccableUsage}\n`;
+const usage = `Usage: mca.mjs sync [--workspace <dir>]\n       ${doctorUsage}\n       ${hookUsage.split("\n").join("\n       ")}\n       ${memoryUsage.split("\n").join("\n       ")}\n       ${reportUsage.split("\n").join("\n       ")}\n       ${captureUsage}\n       ${consentUsage}\n       ${costUsage}\n       ${statuslineUsage}\n       ${seeYaUsage}\n       ${parkUsage}\n       ${askedUsage}\n       ${gitUsage}\n       ${guardUsage.split("\n").join("\n       ")}\n       ${impeccableUsage}\n       ${laneUsage.split("\n").join("\n       ")}\n       ${PLUGIN_USAGE}\n       ${HOOK_USAGE}\n`;
 
 function runSync(options) {
   const workspace = resolveWorkspace({
@@ -39,8 +58,10 @@ function runSync(options) {
   const result = sync({ workspace });
   const lines = [
     ...result.written.map((path) => `wrote ${path}`),
+    ...result.removed.map((path) => `removed ${path}`),
     ...result.unchanged.map((path) => `unchanged ${path}`),
     ...result.skipped.map((s) => `skipped ${s.path}: ${s.reason}`),
+    ...result.notices.map((notice) => `note: ${notice}`),
     `AGENTS.md block: ${result.blockBytes} bytes`,
   ];
   process.stdout.write(`${lines.join("\n")}\n`);
@@ -71,13 +92,19 @@ const commands = {
   "test-slot": runTestSlotCommand,
   memory: runMemoryCommand,
   report: runReportCommand,
+  capture: runCaptureCommand,
   consent: runConsentCommand,
   "see-ya": runSeeYaCommand,
   park: runParkCommand,
   cost: runCostCommand,
+  statusline: runStatuslineCommand,
   asked: runAskedCommand,
   git: runGitCommand,
+  guard: runGuardCommand,
   impeccable: runImpeccableCommand,
+  plugin: runPluginCommand,
+  "plugin-hook": runPluginHook,
+  lane: runLaneCommand,
 };
 
 async function main(argv) {

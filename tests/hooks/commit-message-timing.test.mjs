@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { quoteSingle } from "../../scripts/guard-differential.mjs";
+import { quoteSingle } from "../../payload/core/lib/guard-check/generate.mjs";
 import { findCommits } from "../../payload/core/lib/hooks/commit-args.mjs";
 import { commitMessage } from "../../payload/core/lib/hooks/gates/commit-message.mjs";
 import { commitWorld } from "../helpers/commit-gate.mjs";

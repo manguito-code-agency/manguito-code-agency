@@ -12,30 +12,43 @@ const catalog = JSON.parse(
 
 const expectedSkills = [
   "mca-accessibility",
+  "mca-build",
   "mca-checkpoint",
   "mca-cost",
   "mca-doctor",
   "mca-draft",
   "mca-explore",
+  "mca-fix",
   "mca-good-morning",
   "mca-handoff",
   "mca-human-plan",
   "mca-improve-design",
   "mca-markup",
   "mca-memory",
+  "mca-my-turn",
   "mca-park",
   "mca-plan",
+  "mca-recap",
   "mca-report",
   "mca-review",
   "mca-review-motion",
+  "mca-security",
   "mca-see-ya",
   "mca-setup",
   "mca-ship",
+  "mca-status",
   "mca-stop",
   "mca-test",
   "mca-visual-qa",
 ];
-const ownerOnly = ["mca-handoff", "mca-cost", "mca-park", "mca-stop"];
+const readOnlyOwnerCommands = ["mca-status", "mca-my-turn", "mca-recap"];
+const ownerOnly = [
+  "mca-handoff",
+  "mca-cost",
+  "mca-park",
+  "mca-stop",
+  ...readOnlyOwnerCommands,
+];
 const askingSkills = [
   ["mca-checkpoint", "checkpoint"],
   ["mca-cost", "cost"],
@@ -121,6 +134,30 @@ for (const [folder, intent] of askingSkills) {
     assert.ok(first.includes(`/mca-${intent}`));
   });
 }
+
+for (const folder of readOnlyOwnerCommands) {
+  test(`skill ${folder} checks the owner typed it and never writes`, () => {
+    const { body } = loadSkill(folder);
+    const first = body.split("\n").find((line) => line.startsWith("1. "));
+    assert.ok(first.includes(`typed \`/${folder}\``));
+    assert.ok(first.includes("never counts"));
+    assert.ok(body.includes("Read only. Never write"));
+  });
+}
+
+test("my-turn lists parked ideas through the park command", () => {
+  assert.ok(loadSkill("mca-my-turn").body.includes("mca.mjs park list"));
+});
+
+test("WORKFLOW routes the three workflow commands", () => {
+  const workflow = readFileSync(
+    join(root, "payload", "core", "WORKFLOW.md"),
+    "utf8",
+  );
+  for (const command of ["/mca-build", "/mca-security", "/mca-fix"]) {
+    assert.ok(workflow.includes(`\`${command}`), command);
+  }
+});
 
 const gitSkillText = [
   [
@@ -323,6 +360,58 @@ test("diagram-design is the only default skill, pinned and licensed", () => {
   assert.equal(defaults[0].commit, "f2013f5efdaedc65706aaf4fecedce7687c1223e");
   assert.equal(defaults[0].autoInstall, true);
 });
+
+const specialistPins = {
+  "addyosmani/web-quality-skills": {
+    folder: "skills",
+    license: "MIT",
+    commit: "afa8da942115f2961fdbfa80807ea0b232ff6c00",
+    skills: { accessibility: ["web-ui"], seo: ["web-ui"] },
+  },
+  "Community-Access/accessibility-agents": {
+    folder: "skills",
+    license: "MIT",
+    commit: "a538edc9edfb98cdd8bae96d6b79542874b478f7",
+    skills: { "kb-mobile-accessibility": ["expo", "react-native"] },
+  },
+  "anthropics/knowledge-work-plugins": {
+    folder: "design/skills",
+    license: "Apache-2.0",
+    commit: "f25a35d97b8f776bae5361a19172c4d23b7694d6",
+    skills: { "ux-copy": ["ui"] },
+  },
+  "coreyhaines31/marketingskills": {
+    folder: "skills",
+    license: "MIT",
+    commit: "913b9028f33948979784d5fe012f604d42eb9b7c",
+    skills: {
+      copywriting: ["web-ui"],
+      "copy-editing": ["web-ui"],
+      "seo-audit": ["web-ui"],
+      schema: ["web-ui"],
+    },
+  },
+};
+
+for (const [repo, source] of Object.entries(specialistPins)) {
+  for (const [name, stacks] of Object.entries(source.skills)) {
+    test(`specialist pin ${name} is a stack offer at its verified commit`, () => {
+      assert.deepEqual(
+        catalog.skills.find((entry) => entry.name === name),
+        {
+          name,
+          repo,
+          path: `${source.folder}/${name}`,
+          license: source.license,
+          stacks,
+          commit: source.commit,
+          autoInstall: true,
+          default: false,
+        },
+      );
+    });
+  }
+}
 
 test("catalog names are unique", () => {
   const names = catalog.skills.map((entry) => entry.name);

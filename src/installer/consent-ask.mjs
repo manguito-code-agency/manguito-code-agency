@@ -28,10 +28,10 @@ export function parseAllowScripts(value) {
 export async function askProgramConsent(
   ws,
   skill,
-  { allow = [], yes = false, ownTerminal = false, ask, print },
+  { allow = [], yes = false, ownTerminal = false, ask, print, engineDirs },
 ) {
   if (!isGatedSkill(skill)) return null;
-  const state = consentState(ws, skill);
+  const state = consentState(ws, skill, { engineDirs });
   if (state === "refused" && allow.includes(skill)) {
     print(
       `${skill}: already refused; run mca.mjs consent ${skill} allow in your own terminal to change it`,
@@ -45,11 +45,11 @@ export async function askProgramConsent(
   return on ? "allowed" : "refused";
 }
 
-export function recordProgramConsent(ws, skill, answer, print) {
+export function recordProgramConsent(ws, skill, answer, print, engineDirs) {
   if (answer === null) return;
-  if (writeConsent(ws, answer, skill) === null) {
+  if (writeConsent(ws, answer, skill, { engineDirs }) === null) {
     print(
-      `${skill}: could not record the answer (.agents or .agents/state is a link or not a folder)`,
+      `${skill}: could not record the answer (.agents or .agents/state is a link or not a folder, or the engine has no lock key)`,
     );
     return;
   }
@@ -58,7 +58,7 @@ export function recordProgramConsent(ws, skill, answer, print) {
 
 export async function resolveProgramConsent(ws, skill, context) {
   const answer = await askProgramConsent(ws, skill, context);
-  recordProgramConsent(ws, skill, answer, context.print);
+  recordProgramConsent(ws, skill, answer, context.print, context.engineDirs);
 }
 
 export async function collectProgramConsent(ws, entries, context) {

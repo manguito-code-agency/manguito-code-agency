@@ -20,3 +20,19 @@ export function antigravityHooks() {
   }
   return groups;
 }
+
+export const antigravityPluginPrefix = `${antigravityGroupPrefix}plugin-`;
+
+const TOOL_EVENTS = new Set(["PostToolUse"]);
+
+export function antigravityPluginHooks(hooks) {
+  return hooks.map(({ plugin, id, event, matcher }) => {
+    const entry = commandEntry(
+      `node ./${HOOK_SCRIPT.slice(".agents/".length)} plugin-hook --plugin ${plugin} --hook ${id}`,
+    );
+    const group = TOOL_EVENTS.has(event)
+      ? { matcher: matcher || "*", hooks: [entry] }
+      : entry;
+    return [`${antigravityPluginPrefix}${plugin}-${id}`, { [event]: [group] }];
+  });
+}

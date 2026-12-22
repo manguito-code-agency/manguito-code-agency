@@ -1,0 +1,14 @@
+[
+  { "file": "install.sh", "pattern": "TAG=\"v{version}\"" },
+  { "file": "README.md", "pattern": "release `v{version}`" },
+  { "file": "README.md", "pattern": "manguito-code-agency#v{version}" },
+  { "file": "README.md", "pattern": "manguito-code-agency/v{version}/" },
+  { "file": "INSTALL.md", "pattern": "release `v{version}`" },
+  { "file": "INSTALL.md", "pattern": "manguito-code-agency#v{version}" },
+  { "file": "INSTALL.md", "pattern": "manguito-code-agency/v{version}/" },
+  { "file": "INSTALL.md", "pattern": "refs/tags/v{version}.tar.gz" },
+  {
+    "file": "docs/UPGRADING-FROM-CLAUDE-AGENTS-SETUP.md",
+    "pattern": "manguito-code-agency#v{version}"
+  }
+]

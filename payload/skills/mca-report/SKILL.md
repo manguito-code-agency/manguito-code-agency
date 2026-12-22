@@ -9,6 +9,10 @@ description: Turn a plan, human-plan brief, findings ledger or doc into one self
 
 The owner asks for a report, a page, "open it in the browser" or "make it visual".
 
+## Who runs it
+
+`report-writer` runs this skill; the lead never renders a page inline. When the style marker is missing, the lead asks the Style question (Style step 2) before the brief and passes the answer in it. With no answer in the brief, the role follows Style step 6: default skin, footer line, asked again next time.
+
 ## Steps
 
 1. Pick the kind and the output path from the table in Rules. Read only the listed input files; never edit them.
@@ -23,6 +27,7 @@ The owner asks for a report, a page, "open it in the browser" or "make it visual
 5. When Python 3 exists, run the allowed diagram-design scripts on each part with `python3 -I` (see Rules). Without Python the footer says "diagram checks skipped: Python 3 not found".
 6. A rounds page is written with `embed:` placeholders and then run through `node .agents/core/bin/mca.mjs report inline <file>`. Run `node .agents/core/bin/mca.mjs report check <topic folder or file>` (workspace-relative path) until every line is `ok` (the checker also confirms every linked page exists; only `report open` checks the content of every page in the folder). Fix the page at the `<path>:<line> <rule>` it names; never loosen the check.
 7. Run `node .agents/core/bin/mca.mjs report open <file>`. It checks every page in the file's folder first and refuses when any fails or a linked page is missing. It prints the `file://` link and opens the default browser when a desktop session exists. Reply with that one file path.
+8. On "pdf handoff", run `node .agents/core/bin/mca.mjs report pdf <file>` once the page passes the check, and reply with the PDF path too. It writes `<file>.pdf` next to the page and prints `<file>.pdf: N page(s)`. The default is `--paper letter --margin 0`; `--paper a4|a3|letter`, `--landscape` and `--margin <mm>` change the sheet. Pass `--browser <path>` only when the owner names one.
 
 ## Style
 

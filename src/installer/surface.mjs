@@ -1,4 +1,5 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { InstallerError, requirePlain } from "./confine.mjs";
 import { INPUT_KIT, OVERLAY_DIRS } from "./lock-guard.mjs";
@@ -11,6 +12,10 @@ import {
   SafePathError,
   resolveInWorkspace,
 } from "../../payload/core/lib/safe-path.mjs";
+import { claudeSettingsRel } from "../../payload/core/lib/compiler/settings/claude.mjs";
+import { parseJsonObject } from "../../payload/core/lib/json-object.mjs";
+import { readRegularFile } from "../../payload/core/lib/hooks/regular-file.mjs";
+import { statusLineCommand } from "./statusline.mjs";
 
 export const TAG_LABELS = {
   command: "runs a command",
@@ -167,6 +172,9 @@ function tagLeaf(path, value) {
   if (path === "permissions.defaults") {
     return value === "on" ? "gate" : "setting";
   }
+  if (/^plugins(\.|$)/.test(path)) {
+    return path === "plugins.declined" ? "setting" : "command";
+  }
   if (GIT_GATE_PATHS.some((pattern) => pattern.test(path))) return "gate";
   if (GIT_TOGGLES.includes(path)) return value === true ? "setting" : "gate";
   if (path === "gates.notify.command") {
@@ -203,6 +211,24 @@ function kitItems(own, defaults, catalog, rulesHeld) {
   return walk(own, defaults, []);
 }
 
+const SETTINGS_RELS = [claudeSettingsRel, ".claude/settings.local.json"];
+const MAX_SETTINGS_BYTES = 1024 * 1024;
+
+function statusLineItems(workspace) {
+  const own = statusLineCommand(workspace);
+  return SETTINGS_RELS.flatMap((rel) => {
+    const text = readRegularFile(
+      join(workspace, ...rel.split("/")),
+      MAX_SETTINGS_BYTES,
+    );
+    const parsed = parseJsonObject(text ?? "");
+    const line = parsed.ok ? (parsed.value.statusLine ?? null) : null;
+    if (line === null || isDeepStrictEqual(line.command, own)) return [];
+    const runs = show(line.command ?? line);
+    return [{ input: rel, tag: "command", text: `${rel} statusLine: ${runs}` }];
+  });
+}
+
 export function unsealedInputs(workspace, sealed) {
   const inputs = readFolderInputs(workspace);
   return {
@@ -234,6 +260,9 @@ export function reviewFolder({
     if (open(rel)) {
       items.push({ input: rel, tag: "source", text: `overlay file ${rel}` });
     }
+  }
+  if (sealed[INPUT_KIT] === undefined) {
+    items.push(...statusLineItems(workspace));
   }
   return {
     inputs,

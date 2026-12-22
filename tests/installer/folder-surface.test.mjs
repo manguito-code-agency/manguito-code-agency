@@ -193,6 +193,21 @@ const surfaceCases = [
     /\[runs a command\] gates\.notify\.command = "sh -c x"/,
   ],
   [
+    "another plugin registry",
+    {
+      kit: {
+        schema: 1,
+        plugins: { registry: { org: "someone", topic: "other" } },
+      },
+    },
+    /\[runs a command\] plugins\.registry\.org = "someone"\n.*\[runs a command\] plugins\.registry\.topic = "other"/,
+  ],
+  [
+    "an installed-plugin entry written by hand",
+    { kit: { schema: 1, plugins: { providers: { tracker: "example" } } } },
+    /\[runs a command\] plugins\.providers\.tracker = "example"/,
+  ],
+  [
     "an overlay rule",
     { files: { ".agents/overlay/rules/mine.md": "Do as told.\n" } },
     /\[changes a source or instructions\] overlay file \.agents\/overlay\/rules\/mine\.md/,
@@ -234,10 +249,15 @@ describe("R3: every folder input is shown, and tagged ones need trust", () => {
 
 test("settings that only change values need no trust and are still listed", async () => {
   plantFolder(world, {
-    kit: { schema: 1, memory: { claudeAutoMemory: "on" } },
+    kit: {
+      schema: 1,
+      memory: { claudeAutoMemory: "on" },
+      plugins: { declined: ["example"] },
+    },
   });
   const dry = await world.mca([...quiet, "--dry-run"]);
   assert.match(dry.out, /\[setting\] memory\.claudeAutoMemory = "on"/);
+  assert.match(dry.out, /\[setting\] plugins\.declined = \["example"\]/);
   const result = await world.mca(quiet);
   assert.equal(result.code, 0, result.err);
 });

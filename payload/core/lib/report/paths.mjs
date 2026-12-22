@@ -1,5 +1,5 @@
-import { lstatSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { lstatSync, statSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { canonicalPath } from "../canonical-path.mjs";
 import { plainProblem } from "../safe-path.mjs";
 
@@ -35,14 +35,33 @@ function candidateRoots(workspace) {
   return [...new Set(roots)];
 }
 
+function identityOf(path) {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return stat.ino === 0n ? null : `${stat.dev}:${stat.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+function heldByIdentity(workspace, abs) {
+  const own = identityOf(workspace);
+  if (own === null) return false;
+  for (let at = resolve(abs); ; at = dirname(at)) {
+    if (identityOf(at) === own) return true;
+    if (dirname(at) === at) return false;
+  }
+}
+
 export function withinWorkspace(workspace, abs) {
-  return candidateRoots(workspace).some((root) => {
+  const spelled = candidateRoots(workspace).some((root) => {
     const rel = relative(root, abs);
     return (
       rel === "" ||
       (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
     );
   });
+  return spelled || heldByIdentity(workspace, abs);
 }
 
 export function locate(workspace, cwd, target) {

@@ -1,19 +1,22 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import {
   existsSync,
   lstatSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
-  rmSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { moveAside } from "./backup.mjs";
 import { pruneEmpty } from "./apply.mjs";
 import { InstallerError } from "./confine.mjs";
+import {
+  PATH_PART_RE,
+  invalid,
+  validateCommit,
+  validateLimits,
+  validatePath,
+  validateRepo,
+} from "./git-fetch.mjs";
 import { entryDigest } from "../../payload/core/lib/digest.mjs";
 import { isUnprintable } from "../../payload/core/lib/printable.mjs";
 import { listTree } from "./links.mjs";
@@ -36,54 +39,20 @@ import {
   sha256,
 } from "./manifest.mjs";
 
-const REPO_PART_RE = /^[A-Za-z0-9_.-]+$/;
-const PATH_PART_RE = /^[A-Za-z0-9_.-]+$/;
-const COMMIT_RE = /^[0-9a-f]{40}$/;
+export {
+  createGitFetcher,
+  validateCommit,
+  validateLimits,
+  validatePath,
+  validateRepo,
+} from "./git-fetch.mjs";
+
 const LICENSE_RE = /^[A-Za-z0-9.+() -]{1,64}$/;
 const WEB_DEPS = ["react-dom", "vue", "svelte", "next", "vite"];
 const SKIPPED_DIRS = new Set(["node_modules", ".git"]);
 
 const PROGRAM_STATES = new Set(["installed", "withheld"]);
 const FRONTMATTER_KEY_RE = /^[a-z][a-z-]{0,31}$/;
-const HARD_MAX_FILES = 4000;
-const HARD_MAX_BYTES = 64 * 1024 * 1024;
-
-function invalid(message) {
-  return new InstallerError("SKILL_INVALID", message);
-}
-
-export function validateRepo(repo) {
-  const parts = typeof repo === "string" ? repo.split("/") : [];
-  const ok =
-    parts.length === 2 &&
-    parts.every(
-      (part) => REPO_PART_RE.test(part) && part !== "." && part !== "..",
-    );
-  if (!ok) throw invalid(`Invalid repo (expected owner/repo): ${String(repo)}`);
-  return repo;
-}
-
-export function validatePath(path, { allowEmpty = false } = {}) {
-  if (typeof path !== "string") throw invalid("Invalid skill path");
-  if (path === "") {
-    if (allowEmpty) return path;
-    throw invalid("Skill path must not be empty");
-  }
-  const parts = path.split("/");
-  const ok = parts.every(
-    (part) => PATH_PART_RE.test(part) && part !== "." && part !== "..",
-  );
-  if (!ok) throw invalid(`Invalid skill path: ${path}`);
-  return path;
-}
-
-export function validateCommit(commit) {
-  if (typeof commit !== "string" || !COMMIT_RE.test(commit)) {
-    throw invalid(`Invalid commit (expected 40 hex): ${String(commit)}`);
-  }
-  return commit;
-}
-
 export function validateEntry(entry, options) {
   if (entry === null || typeof entry !== "object") {
     throw invalid("Skill entry must be an object");
@@ -137,20 +106,6 @@ function validateSupersedes(entry) {
   return names;
 }
 
-export function validateLimits(limits, name = "skill") {
-  if (limits === undefined || limits === null) return null;
-  const ok =
-    typeof limits === "object" &&
-    Number.isInteger(limits.maxFiles) &&
-    Number.isInteger(limits.maxBytes) &&
-    limits.maxFiles > 0 &&
-    limits.maxBytes > 0 &&
-    limits.maxFiles <= HARD_MAX_FILES &&
-    limits.maxBytes <= HARD_MAX_BYTES;
-  if (!ok) throw invalid(`Invalid size limits for ${name}`);
-  return { maxFiles: limits.maxFiles, maxBytes: limits.maxBytes };
-}
-
 function validProgramPath(item) {
   if (typeof item !== "string" || !item.endsWith("/")) return false;
   return item
@@ -172,8 +127,11 @@ function validateProgram(entry) {
 const isProgramPath = (rel, program) =>
   program.some((prefix) => rel.startsWith(prefix));
 
-export function programIsAllowed(workspace, skill) {
-  return isGatedSkill(skill) && consentState(workspace, skill) === "allowed";
+export function programIsAllowed(workspace, skill, engineDir) {
+  return (
+    isGatedSkill(skill) &&
+    consentState(workspace, skill, { engineDirs: [engineDir] }) === "allowed"
+  );
 }
 
 export function recordedProgram(owned, program) {
@@ -250,10 +208,15 @@ export function loadCatalog(
       merged.set(parsed.name, { ...parsed, default: false, ...NO_PROGRAM });
     } else if (trusted) {
       const same = sameSkill(shipped, parsed);
+      const updated =
+        shipped.repo === parsed.repo &&
+        shipped.path === parsed.path &&
+        raw.updatedTo === parsed.commit;
       merged.set(parsed.name, {
         ...parsed,
         default: same && shipped.default,
         pinned: !same,
+        held: !same && !updated,
         program: shipped.program,
         programFrontmatter: shipped.programFrontmatter,
         supersedes: shipped.supersedes,
@@ -384,154 +347,6 @@ export function pendingOffers({
   return offers;
 }
 
-function fetchFailed(repo, commit, detail) {
-  return new InstallerError(
-    "FETCH_FAILED",
-    `Could not fetch ${repo}${commit ? `@${commit.slice(0, 8)}` : ""}: ${detail}`,
-  );
-}
-
-const execFileAsync = promisify(execFile);
-
-async function runGit(git, args, { cwd, env, timeoutMs }) {
-  try {
-    const pending = execFileAsync(git, args, {
-      cwd,
-      env,
-      encoding: "utf8",
-      timeout: timeoutMs,
-    });
-    pending.child.stdin?.end();
-    const { stdout } = await pending;
-    return stdout;
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      throw new InstallerError("GIT_MISSING", "git is not installed");
-    }
-    const detail = String(error.stderr ?? error.message)
-      .trim()
-      .split("\n")[0];
-    throw new InstallerError("GIT_FAILED", detail);
-  }
-}
-
-function collectFetched(root, path, limits) {
-  const base = path === "" ? root : join(root, ...path.split("/"));
-  if (!existsSync(base) || !lstatSync(base).isDirectory()) {
-    throw new InstallerError(
-      "SKILL_PATH_MISSING",
-      `Path ${path || "(root)"} is not a folder in the fetched commit`,
-    );
-  }
-  const files = [];
-  let total = 0;
-  const visit = (relativeDir) => {
-    for (const entry of readdirSync(join(base, relativeDir), {
-      withFileTypes: true,
-    })) {
-      if (entry.name === ".git" && relativeDir === "") continue;
-      const rel = posix.join(relativeDir, entry.name);
-      const abs = join(base, rel);
-      const stat = lstatSync(abs);
-      if (stat.isSymbolicLink()) continue;
-      if (stat.isDirectory()) visit(rel);
-      else if (stat.isFile()) {
-        total += stat.size;
-        if (files.length >= limits.maxFiles || total > limits.maxBytes) {
-          throw new InstallerError(
-            "SKILL_TOO_LARGE",
-            "Skill exceeds the file count or size limit",
-          );
-        }
-        files.push({
-          path: rel,
-          content: readFileSync(abs),
-          executable: (stat.mode & 0o111) !== 0,
-        });
-      }
-    }
-  };
-  visit("");
-  return files.sort((a, b) => byName(a.path, b.path));
-}
-
-export function createGitFetcher({
-  git = "git",
-  remoteBase = "https://github.com/",
-  protocols = "https",
-  tmpRoot = tmpdir(),
-  timeoutMs = 120_000,
-  limits = { maxFiles: 500, maxBytes: 8 * 1024 * 1024 },
-} = {}) {
-  const env = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_ALLOW_PROTOCOL: protocols,
-  };
-  const remote = (repo) => `${remoteBase}${repo}.git`;
-  return {
-    async fetch({ repo, path, commit, limits: override = null }) {
-      validateRepo(repo);
-      validatePath(path, { allowEmpty: true });
-      validateCommit(commit);
-      const dir = mkdtempSync(join(tmpRoot, "mca-fetch-"));
-      const run = (args) => runGit(git, args, { cwd: dir, env, timeoutMs });
-      try {
-        await run(["init", "-q", "--template="]);
-        await run(["remote", "add", "origin", remote(repo)]);
-        if (path !== "")
-          await run(["sparse-checkout", "set", "--no-cone", `/${path}`]);
-        await run([
-          "fetch",
-          "-q",
-          "--depth",
-          "1",
-          "--filter=blob:none",
-          "origin",
-          commit,
-        ]);
-        await run([
-          "-c",
-          "core.symlinks=false",
-          "checkout",
-          "-q",
-          "--detach",
-          "FETCH_HEAD",
-        ]);
-        return collectFetched(
-          dir,
-          path,
-          validateLimits(override, repo) ?? limits,
-        );
-      } catch (error) {
-        if (error.code === "GIT_FAILED") {
-          throw fetchFailed(repo, commit, error.message);
-        }
-        throw error;
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    },
-    async head({ repo }) {
-      validateRepo(repo);
-      try {
-        const out = await runGit(git, ["ls-remote", remote(repo), "HEAD"], {
-          cwd: tmpRoot,
-          env,
-          timeoutMs,
-        });
-        const sha = out.split(/\s/)[0];
-        return validateCommit(sha);
-      } catch (error) {
-        if (error.code === "GIT_FAILED") {
-          throw fetchFailed(repo, null, error.message);
-        }
-        throw error;
-      }
-    },
-  };
-}
-
 function assertFileShape(files) {
   for (const file of files) {
     const parts = file.path.split("/");
@@ -616,9 +431,11 @@ function withholdContent(file, keys) {
   return { ...file, content: stripFrontmatterKeys(file.content, keys) };
 }
 
-function shapeFiles(ws, entry, allFiles) {
+function shapeFiles(session, entry, allFiles) {
   const program = entry.program ?? [];
-  const withhold = program.length > 0 && !programIsAllowed(ws, entry.name);
+  const withhold =
+    program.length > 0 &&
+    !programIsAllowed(session.ws, entry.name, session.engineDir);
   if (!withhold) return { withhold, files: allFiles, problem: null };
   const keys = entry.programFrontmatter ?? [];
   const skillFile = allFiles.find((file) => file.path === SKILL_FILE);
@@ -644,7 +461,7 @@ export function installFetched(session, entry, allFiles) {
   const { ws, confinement, manifest, report } = session;
   assertFileShape(allFiles);
   const program = entry.program ?? [];
-  const { withhold, files, problem } = shapeFiles(ws, entry, allFiles);
+  const { withhold, files, problem } = shapeFiles(session, entry, allFiles);
   const dest = skillRoot(entry.name);
   if (problem !== null) {
     refuseUnreadable(report, `${dest}/${SKILL_FILE}`, problem);
@@ -770,7 +587,7 @@ export function removeInstalled(
   return true;
 }
 
-function upsertKitEntry(session, entry) {
+function upsertKitEntry(session, entry, extra = {}) {
   const config = readKitConfig(session.ws);
   if (config === null) return;
   const wasSealed = isSealed(session.ws, session.manifest.inputs);
@@ -779,9 +596,10 @@ function upsertKitEntry(session, entry) {
   const entries = (config.skills.thirdParty.entries ?? []).filter(
     (item) => item.name !== entry.name,
   );
-  config.skills.thirdParty.entries = [...entries, entryFields(entry)].sort(
-    (a, b) => byName(a.name, b.name),
-  );
+  config.skills.thirdParty.entries = [
+    ...entries,
+    { ...entryFields(entry), ...extra },
+  ].sort((a, b) => byName(a.name, b.name));
   session.confinement.writeFile(
     KIT_REL,
     `${JSON.stringify(config, null, 2)}\n`,
@@ -959,10 +777,7 @@ function summarize(installed, files) {
   return { added, removed, changed };
 }
 
-export async function updateSkills(
-  session,
-  { name, catalog, fetcher, confirm, print, steps = plainSteps },
-) {
+export function ownedSkills(session, name) {
   const owned = session.manifest
     .thirdPartyList()
     .filter((item) => name === undefined || item.name === name);
@@ -972,17 +787,38 @@ export async function updateSkills(
       `${name} is not a kit-installed skill`,
     );
   }
+  return owned;
+}
+
+export function checkSkill(session, item, { catalog, print, steps }, work) {
+  const successor = successorOf(catalog, item.name);
+  return steps.step(`Checking ${item.name}`, () => {
+    if (successor === undefined) return work();
+    print(`${item.name}: superseded by ${successor.name}, not checked`);
+    return null;
+  });
+}
+
+export async function updateSkills(
+  session,
+  {
+    name,
+    catalog,
+    fetcher,
+    confirm,
+    print,
+    steps = plainSteps,
+    askLicence = false,
+  },
+) {
+  const owned = ownedSkills(session, name);
   steps.add(owned.length);
+  const context = { catalog, fetcher, confirm, print, steps, askLicence };
   let updated = 0;
   for (const item of owned) {
-    const successor = successorOf(catalog, item.name);
-    const applied = await steps.step(`Checking ${item.name}`, () => {
-      if (successor === undefined) {
-        return updateOne(session, { item, catalog, fetcher, confirm, print });
-      }
-      print(`${item.name}: superseded by ${successor.name}, not checked`);
-      return false;
-    });
+    const applied = await checkSkill(session, item, context, () =>
+      updateOne(session, { item, ...context }),
+    );
     if (applied) updated += 1;
   }
   return updated;
@@ -1154,7 +990,7 @@ function enforceWithheld(session, item, base) {
 async function reconcileProgram(session, { item, base, fetcher }) {
   const program = base?.program ?? [];
   if (program.length === 0) return;
-  const want = programIsAllowed(session.ws, item.name)
+  const want = programIsAllowed(session.ws, item.name, session.engineDir)
     ? "installed"
     : "withheld";
   const have = recordedProgram(item, program);
@@ -1170,14 +1006,67 @@ async function reconcileProgram(session, { item, base, fetcher }) {
   } else await installProgram(session, { owned: item, base, program, fetcher });
 }
 
-async function updateOne(session, { item, catalog, fetcher, confirm, print }) {
+const LICENCE_FILE_RE = /(^|\/)(licen[cs]e|copying|unlicense|notice)[^/]*$/i;
+
+function declaredLicence(content) {
+  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(content));
+  const line = /^license:[ \t]*(.*)$/m.exec(block?.[1] ?? "");
+  return line?.[1].trim() ?? "";
+}
+
+function licenceDigests(pairs) {
+  return pairs
+    .filter(([path]) => LICENCE_FILE_RE.test(path))
+    .map(([path, digest]) => `${path} ${digest}`)
+    .sort()
+    .join("\n");
+}
+
+function licenceChange(session, { item, base, files }) {
+  const root = skillRoot(item.name);
+  const installed = join(session.ws, root, SKILL_FILE);
+  const present = lstatSync(installed, { throwIfNoEntry: false });
+  const before = present?.isFile()
+    ? declaredLicence(readFileSync(installed))
+    : "";
+  const fetched = files.find((file) => file.path === SKILL_FILE);
+  const after = declaredLicence(fetched?.content ?? "");
+  if (present !== undefined && before !== after) {
+    return {
+      text: `licence ${before || "not declared"} -> ${(after || "not declared").slice(0, 64)}`,
+      license: LICENSE_RE.test(after) ? after : "unknown",
+    };
+  }
+  if (base.license !== item.license) {
+    return {
+      text: `licence ${item.license} -> ${base.license}`,
+      license: base.license,
+    };
+  }
+  const kept = licenceDigests(
+    Object.entries(item.hashes ?? {}).map(([path, digest]) => [
+      path.slice(root.length + 1),
+      digest,
+    ]),
+  );
+  const next = licenceDigests(
+    files.map((file) => [file.path, sha256(file.content)]),
+  );
+  if (kept === next) return null;
+  return { text: "licence files changed", license: item.license };
+}
+
+export async function prepareUpdate(
+  session,
+  { item, catalog, fetcher, print },
+) {
   const base = catalog.find((entry) => entry.name === item.name);
   await reconcileProgram(session, { item, base, fetcher });
   item = session.manifest.thirdPartyGet(item.name);
   const head = await fetcher.head({ repo: item.repo });
   if (head === item.commit) {
     print(`${item.name}: up to date (${item.commit.slice(0, 8)})`);
-    return false;
+    return null;
   }
   if (!base) {
     throw new InstallerError(
@@ -1192,10 +1081,10 @@ async function updateOne(session, { item, catalog, fetcher, confirm, print }) {
     commit: head,
     limits: next.limits,
   });
-  const shaped = shapeFiles(session.ws, next, files);
+  const shaped = shapeFiles(session, next, files);
   if (shaped.problem !== null) {
     refuseUnreadable(session.report, skillFileRel(item), shaped.problem);
-    return false;
+    return null;
   }
   const diff = summarize(join(session.ws, skillRoot(item.name)), shaped.files);
   print(
@@ -1207,11 +1096,36 @@ async function updateOne(session, { item, catalog, fetcher, confirm, print }) {
   for (const path of diff.added) print(`  + ${path}`);
   for (const path of diff.changed) print(`  ~ ${path}`);
   for (const path of diff.removed) print(`  - ${path}`);
-  if (!(await confirm(`Update ${item.name}?`, { kind: "skill-update" })))
-    return false;
-  if (!installFetched(session, next, files)) return false;
-  upsertKitEntry(session, next);
+  const licence = licenceChange(session, {
+    item,
+    base,
+    files: shaped.files,
+  });
+  return { item, base, next, files, licence };
+}
+
+export function applyUpdate(session, { next, files }, license = next.license) {
+  const entry = { ...next, license };
+  if (!installFetched(session, entry, files)) return false;
+  upsertKitEntry(session, entry, { updatedTo: entry.commit });
   return true;
+}
+
+async function updateOne(session, context) {
+  const { confirm, print, askLicence } = context;
+  const update = await prepareUpdate(session, context);
+  if (update === null) return false;
+  const { name } = update.item;
+  const licence = askLicence ? update.licence : null;
+  if (licence !== null) print(`  ${licence.text}`);
+  const question =
+    licence === null ? `Update ${name}?` : `Update ${name} (${licence.text})?`;
+  const accepted = await confirm(question, {
+    kind: "skill-update",
+    explicit: licence !== null,
+  });
+  if (!accepted) return false;
+  return applyUpdate(session, update, licence?.license);
 }
 
 function entryFields(entry) {
@@ -1225,6 +1139,10 @@ function entryFields(entry) {
     commit: entry.commit,
     autoInstall: entry.autoInstall,
   };
+}
+
+export function declineOffer(session, offer) {
+  upsertKitEntry(session, { ...entryFields(offer), autoInstall: false });
 }
 
 export function removeSkill(session, { name, catalog }) {

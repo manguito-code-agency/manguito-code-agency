@@ -12,6 +12,13 @@ const READ_ONLY_PATHS = [
   ".claude/settings.local.json",
 ];
 
+const MCA_PATHS = READ_ONLY_PATHS.map((path) =>
+  path.replace("/agency-*/", "/mca-*/"),
+);
+const GUARDED_PATHS = MCA_PATHS.flatMap((path) =>
+  path === ".mcp.json" ? [path, ".agents/mcp_config.json"] : [path],
+);
+
 export const KIT_MIGRATIONS = [
   {
     path: ["tiers", "antigravity"],
@@ -28,8 +35,9 @@ export const KIT_MIGRATIONS = [
   {
     path: ["gates", "guard", "readOnlyPaths"],
     from: READ_ONLY_PATHS,
-    to: READ_ONLY_PATHS.map((path) => path.replace("/agency-*/", "/mca-*/")),
-    note: "0.2.4 names the kit skill folders mca-*; the guard covers both spellings",
+    also: [MCA_PATHS],
+    to: GUARDED_PATHS,
+    note: "the guard also covers the mca-* skill folders and .agents/mcp_config.json",
   },
 ];
 
@@ -80,7 +88,8 @@ export function migrateKitConfig(config) {
     if (!hasPath(next, row.path)) continue;
     const dotted = row.path.join(".");
     const current = valueAt(next, row.path);
-    if (isDeepStrictEqual(current, row.from)) {
+    const older = [row.from, ...(row.also ?? [])];
+    if (older.some((value) => isDeepStrictEqual(current, value))) {
       applyRow(next, row);
       changed.push(dotted);
     } else if (!isDeepStrictEqual(current, row.to)) {

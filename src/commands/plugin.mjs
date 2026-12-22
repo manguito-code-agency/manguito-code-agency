@@ -1,0 +1,1047 @@
+import { existsSync, lstatSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import {
+  activatePlugins,
+  pruneEmpty,
+  writeKitConfig,
+  writeLock,
+} from "../installer/apply.mjs";
+import { moveAside } from "../installer/backup.mjs";
+import {
+  droppedBy,
+  ownedSettings,
+  takeOut,
+  unwrittenRules,
+} from "../installer/plugin-unwire.mjs";
+import { InstallerError } from "../installer/confine.mjs";
+import { assertCurrentVouched, withLock } from "../installer/engine.mjs";
+import { createGitFetcher, validateRepo } from "../installer/git-fetch.mjs";
+import {
+  effectiveKit,
+  loadDefaults,
+  readKitConfig,
+} from "../installer/manifest.mjs";
+import { isSealed, unsealedInputs } from "../installer/surface.mjs";
+import { ensureHooksDir } from "../../payload/core/lib/hooks/queue.mjs";
+import { readRegularFile } from "../../payload/core/lib/hooks/regular-file.mjs";
+import {
+  MANIFEST_FILE,
+  MANIFEST_LIMITS,
+  parseManifest,
+} from "../../payload/core/lib/plugins/manifest.mjs";
+import { isUnprintable } from "../../payload/core/lib/printable.mjs";
+import {
+  PluginError,
+  changedFiles,
+  completeRecord,
+  consentLines,
+  inOrganization,
+  installQuestion,
+  notWiredLines,
+  pluginRecord,
+  pluginRoot,
+  reconfigurePlugin,
+  removePlugin,
+  sameReview,
+  storePlugin,
+  updateLines,
+  verifySnapshot,
+} from "../../payload/core/lib/plugins/install.mjs";
+import {
+  chosenValues,
+  installProblem,
+  ownServerNotes,
+} from "../../payload/core/lib/plugins/compile.mjs";
+import {
+  pluginConfigPath,
+  readPluginConfig,
+  stagePluginConfig,
+} from "../../payload/core/lib/plugins/config-store.mjs";
+import {
+  configProblem,
+  effectiveValues,
+  missingLines,
+  settleRequirements,
+  systemProblem,
+} from "../../payload/core/lib/plugins/requires.mjs";
+import {
+  cleanText,
+  compareVersions,
+  createRegistry,
+  needsNewerKit,
+  newestRelease,
+  onRelease,
+  parsePluginSpec,
+  pickRevision,
+  RegistryError,
+} from "../../payload/core/lib/plugins/registry.mjs";
+import { fit, screenWidth } from "../../payload/core/lib/plugins/screen.mjs";
+
+const USAGE =
+  "Usage: mca plugin add <name|owner/repo[@ref]|./path> | remove <name> | list | update [name] | search [text]";
+const FLAG_USAGE = "--plugin-config takes <plugin>.<key>=<value>";
+const URL_BASE = "https://github.com/";
+const DEPS = { writeLock, moveAside, pruneEmpty };
+const UNREVIEWED =
+  "Not active yet: settings in this folder changed since the last mca init; run mca init to review them.";
+const NEW_SESSION = "Open a new session so the harness loads it.";
+const UNCHECKED = {
+  REGISTRY_RATE_LIMIT: "GitHub's limit for unsigned requests is used up",
+  REGISTRY_OFFLINE: "GitHub could not be reached",
+  REGISTRY_STATUS: "GitHub did not answer the question",
+};
+
+function usageError(message) {
+  return Object.assign(new Error(message), { usage: true });
+}
+
+function registrySettings(session, io) {
+  const shipped = loadDefaults(session.payloadRoot).plugins?.registry;
+  if (shipped === undefined) {
+    throw new PluginError(
+      "PLUGIN_ENGINE",
+      "This engine has no plugin support yet; run mca upgrade first",
+    );
+  }
+  if (readKitConfig(session.ws) === null) return shipped;
+  const own = effectiveKit(session.ws, session.payloadRoot).plugins.registry;
+  if (isSealed(session.ws, session.manifest.inputs)) return own;
+  if (own.org !== shipped.org || own.topic !== shipped.topic) {
+    io.out(
+      `Note: kit.json names a plugin registry you have not reviewed; using ${shipped.org}. Run mca init to review it.`,
+    );
+  }
+  return shipped;
+}
+
+export function toolbox(ctx, io, openWorkspace) {
+  const session = openWorkspace();
+  const { org, topic } = registrySettings(session, io);
+  return {
+    ctx,
+    io,
+    session,
+    openWorkspace,
+    fetcher: ctx.fetcher ?? createGitFetcher(),
+    registry: createRegistry({
+      org,
+      topic,
+      fetch: ctx.fetch,
+      cacheDir: ensureHooksDir(ctx.env),
+      now: ctx.now,
+      kitVersion: session.engineVersion,
+    }),
+  };
+}
+
+export async function reply(tools, question) {
+  const { ctx, io } = tools;
+  const reader = createInterface(
+    ctx.prompt ?? { input: process.stdin, output: process.stdout },
+  );
+  try {
+    const shown = question.split("\n").map(io.term.printable).join("\n");
+    return await reader.question(`${shown} `);
+  } finally {
+    reader.close();
+  }
+}
+
+export async function ask(tools, question, defaultYes) {
+  const { ctx, io } = tools;
+  if (!io.interactive) return false;
+  if (ctx.confirm) return io.confirm(question);
+  const hint = defaultYes ? "[Y/n]" : "[y/N]";
+  const word = (await reply(tools, `${question} ${hint}`)).trim().toLowerCase();
+  return word === "" ? defaultYes : word === "y" || word === "yes";
+}
+
+function uncheckedError(org, fullName, error) {
+  const later = error.until ? `after ${error.until}` : "later";
+  return new RegistryError(
+    error.code,
+    `Could not check that ${fullName} belongs to ${org}: ${UNCHECKED[error.code]}. Try again ${later}`,
+  );
+}
+
+async function confirmedRepo(tools, fullName, missing) {
+  const { org } = tools.registry;
+  try {
+    return await tools.registry.repository(fullName);
+  } catch (error) {
+    if (!(error instanceof RegistryError) || tools.strict) throw error;
+    if (error.code === "REGISTRY_NOT_FOUND" && missing) throw missing;
+    const [owner] = fullName.split("/");
+    if (
+      owner.toLowerCase() === org.toLowerCase() &&
+      Object.hasOwn(UNCHECKED, error.code)
+    ) {
+      throw uncheckedError(org, fullName, error);
+    }
+    tools.io.out(
+      `Note: could not confirm which organization holds ${fullName} (${error.message})`,
+    );
+    return { fullName, inOrg: false };
+  }
+}
+
+async function repoSource(tools, fullName, missing) {
+  validateRepo(fullName);
+  const found = await confirmedRepo(tools, fullName, missing);
+  return {
+    target: { repo: found.fullName },
+    repo: `${URL_BASE}${found.fullName}`,
+    inOrg: found.inOrg,
+  };
+}
+
+async function namedRepo(tools, name) {
+  const conventional = `${tools.registry.org}/mca-plugin-${name}`;
+  try {
+    const { candidates, needsKit } = await tools.registry.search();
+    const named = [...candidates, ...needsKit].filter(
+      (item) => item.name === name,
+    );
+    const usual = named.find((item) => item.repo === conventional);
+    const found = usual ?? named[0];
+    return { repo: found?.repo ?? conventional, unlisted: found === undefined };
+  } catch (error) {
+    if (!(error instanceof RegistryError)) throw error;
+    tools.io.out(`Note: ${error.message}`);
+    return { repo: conventional, unlisted: false };
+  }
+}
+
+function localSource(tools, path) {
+  const dir = resolve(tools.ctx.cwd, path);
+  const plain = ![...dir].some((char) =>
+    isUnprintable(char, { keepTab: false }),
+  );
+  if (!plain || !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new PluginError("PLUGIN_SOURCE", `No folder at ${dir}`);
+  }
+  if (!existsSync(join(dir, ".git")) && !existsSync(join(dir, "HEAD"))) {
+    throw new PluginError(
+      "PLUGIN_SOURCE",
+      `${dir} is not a git repository; commit the plugin folder with git, then add it`,
+    );
+  }
+  return { target: { dir }, repo: dir, inOrg: false };
+}
+
+export async function sourceOf(tools, spec) {
+  if (spec.kind === "local") return localSource(tools, spec.path);
+  if (spec.kind === "repo") {
+    if (!/^[^/]+\/[^/]+$/.test(spec.target)) throw usageError(USAGE);
+    return repoSource(tools, spec.target);
+  }
+  if (!/^[a-z][a-z0-9-]{0,39}$/.test(spec.target)) throw usageError(USAGE);
+  const { repo, unlisted } = await namedRepo(tools, spec.target);
+  const missing = unlisted
+    ? new PluginError(
+        "PLUGIN_UNKNOWN",
+        `No plugin named ${spec.target}; mca plugin search lists them`,
+      )
+    : undefined;
+  return repoSource(tools, repo, missing);
+}
+
+export async function revisionOf(tools, spec, source) {
+  if (spec.kind === "local" && spec.ref === null) {
+    const commit = await tools.fetcher.head(source.target);
+    return { ref: commit, commit, tag: null };
+  }
+  const tags = await tools.fetcher.tags(source.target);
+  const revision = pickRevision(tags, spec.ref);
+  return revision.tag === null
+    ? { ...revision, released: onRelease(tags, revision.commit) }
+    : revision;
+}
+
+export async function fetchPlugin(tools, source, revision) {
+  const snapshot = await tools.fetcher.snapshot({
+    ...source.target,
+    commit: revision.commit,
+  });
+  const verified = verifySnapshot(snapshot, {
+    tag: revision.tag,
+    kitVersion: tools.session.engineVersion,
+  });
+  const record = pluginRecord(verified, {
+    repo: source.repo,
+    ref: revision.ref,
+    commit: revision.commit,
+    tree: snapshot.tree,
+    inOrg: source.inOrg && revision.released !== false,
+    released: revision.released,
+  });
+  return { verified, record };
+}
+
+function activation(session, io) {
+  try {
+    if (readKitConfig(session.ws) === null) return false;
+    if (unsealedInputs(session.ws, session.manifest.inputs).unsealed.length) {
+      io.out(UNREVIEWED);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    if (!(error instanceof InstallerError)) throw error;
+    io.out(`Not active yet: ${error.message}`);
+    return false;
+  }
+}
+
+function activateOrNote(session, io) {
+  try {
+    activatePlugins(session);
+    return true;
+  } catch (error) {
+    io.out(`Note: the rest could not be refreshed: ${error.message}`);
+    return false;
+  }
+}
+
+function changeDeps(session, io, { previous, next }) {
+  const active = activation(session, io);
+  const left = [];
+  if (previous === undefined) {
+    const activate = active ? activatePlugins : undefined;
+    return { active, left, deps: { ...DEPS, activate } };
+  }
+  const gone = droppedBy(session.ws, previous, next);
+  const owned = ownedSettings(session, gone);
+  const activate = (current) => {
+    let activated = false;
+    if (active && next === null) activated = activateOrNote(current, io);
+    else if (active) {
+      activatePlugins(current);
+      activated = true;
+    }
+    left.push(...takeOut(current, gone, owned, { activated, pruneEmpty }));
+    writeLock(current);
+  };
+  return { active, left, deps: { ...DEPS, activate } };
+}
+
+function assertGone(name, left) {
+  if (left.length === 0) return;
+  throw new PluginError(
+    "PLUGIN_STILL_ACTIVE",
+    `${name} was changed, but this stays active: ${left.join("; ")}. Fix what is named and run mca init in this folder to take it out`,
+  );
+}
+
+function report(session, io) {
+  for (const note of session.report.notices) io.out(`Note: ${note}`);
+  const lines = new Set(
+    session.report.skipped.map(
+      ({ path, reason }) => `Skipped ${path}: ${reason}`,
+    ),
+  );
+  for (const line of lines) io.out(io.term.printable(line));
+}
+
+function reportUnwritten(session, io, record) {
+  const newPath = unwrittenRules(session, record);
+  if (newPath === null) return;
+  io.out(
+    `Note: the rules of ${record.name} did not go into AGENTS.md because its mca block was edited by hand; the new block is in ${newPath}`,
+  );
+}
+
+const KEPT_CODES = new Set(["PLUGIN_NEEDS_KIT", "PLUGIN_OTHER_OS"]);
+
+function locked(session, work) {
+  return withLock(session.engineDir, work);
+}
+
+export function assertCompatible(tools, { record, verified }) {
+  const session = tools.openWorkspace();
+  const elsewhere = systemProblem(
+    record.contributions.systems,
+    tools.ctx.platform ?? process.platform,
+  );
+  if (elsewhere !== null) {
+    throw new PluginError("PLUGIN_OTHER_OS", `${record.name} is ${elsewhere}`);
+  }
+  if (readKitConfig(session.ws) === null) return;
+  const place = {
+    workspace: session.ws,
+    kit: effectiveKit(session.ws, session.payloadRoot),
+    homedir: session.homedir,
+    env: tools.ctx.env,
+  };
+  const problem = installProblem({
+    ...place,
+    coreDir: join(session.payloadRoot, "core"),
+    locked: {
+      plugins: session.manifest.pluginList(),
+      entries: session.manifest.list(),
+    },
+    record,
+    files: verified.files,
+  });
+  if (problem !== null) {
+    throw new PluginError("PLUGIN_REFUSED", cleanText(problem, 300));
+  }
+}
+
+export function tellOwnServers(tools, record, values) {
+  const session = tools.openWorkspace();
+  if (readKitConfig(session.ws) === null) return;
+  const notes = ownServerNotes({
+    workspace: session.ws,
+    kit: effectiveKit(session.ws, session.payloadRoot),
+    homedir: session.homedir,
+    env: tools.ctx.env,
+    record,
+    values: effectiveValues(
+      record.contributions.requires,
+      values,
+      tools.ctx.platform ?? process.platform,
+    ),
+  });
+  tools.told ??= new Set();
+  for (const note of notes.filter((item) => !tools.told.has(item))) {
+    tools.told.add(note);
+    tools.io.out(`Note: ${note}`);
+  }
+}
+
+function withStored(tools, record, flags) {
+  const values = { ...storedValues(tools, record), ...flags };
+  const kept = effectiveValues(
+    record.contributions.requires,
+    values,
+    place(tools).platform,
+  );
+  for (const key of Object.keys(kept).filter(
+    (key) => !Object.hasOwn(flags, key),
+  )) {
+    tools.io.out(
+      `Using your stored setting ${key} from ${pluginConfigPath(record.name, place(tools))}`,
+    );
+  }
+  return values;
+}
+
+function withChoices(record, values) {
+  const choices = chosenValues(record.contributions, values);
+  const bare = { ...record };
+  delete bare.choices;
+  return Object.keys(choices).length === 0 ? bare : { ...bare, choices };
+}
+
+function assertUnmoved(session, name, previous) {
+  if (session.manifest.pluginGet(name)?.commit !== previous?.commit) {
+    throw new PluginError(
+      "PLUGIN_CHANGED",
+      `${name} changed while you were answering; nothing was changed, run the command again`,
+    );
+  }
+}
+
+function reconfigure(tools, { previous, values }) {
+  return locked(tools.openWorkspace(), () => {
+    const session = tools.openWorkspace();
+    assertUnmoved(session, previous.name, previous);
+    const next = withChoices(previous, values);
+    const change = changeDeps(session, tools.io, { previous, next });
+    reconfigurePlugin(session, next, change.deps);
+    report(session, tools.io);
+    reportUnwritten(session, tools.io, next);
+    return change;
+  });
+}
+
+function store(tools, fetched, { previous, values }) {
+  const { record, verified } = fetched;
+  return locked(tools.openWorkspace(), () => {
+    const session = tools.openWorkspace();
+    assertUnmoved(session, record.name, previous);
+    const chosen = withChoices(record, values);
+    const change = changeDeps(session, tools.io, { previous, next: chosen });
+    const content = { record: chosen, files: verified.files };
+    storePlugin(session, content, change.deps);
+    report(session, tools.io);
+    reportUnwritten(session, tools.io, chosen);
+    return change;
+  });
+}
+
+export function recordDeclined(openWorkspace, { add = [], drop = [] }) {
+  locked(openWorkspace(), () => {
+    const session = openWorkspace();
+    const config = readKitConfig(session.ws);
+    if (config === null) return;
+    const before = config.plugins?.declined ?? [];
+    const next = [...new Set([...before, ...add])]
+      .filter((name) => !drop.includes(name))
+      .sort();
+    if (next.join() === before.join()) return;
+    config.plugins = { ...config.plugins, declined: next };
+    writeKitConfig(session, config);
+    writeLock(session);
+  });
+}
+
+export function configFlags(entries = []) {
+  const given = new Map();
+  for (const entry of entries) {
+    const equals = entry.indexOf("=");
+    const dot = entry.indexOf(".");
+    if (dot < 1 || equals < dot + 2) throw usageError(FLAG_USAGE);
+    const plugin = entry.slice(0, dot);
+    const values = given.get(plugin) ?? new Map();
+    values.set(entry.slice(dot + 1, equals), entry.slice(equals + 1));
+    given.set(plugin, values);
+  }
+  return given;
+}
+
+function assertFlagPlugins(given, names) {
+  for (const plugin of given.keys()) {
+    if (!names.includes(plugin)) {
+      throw usageError(
+        `--plugin-config names ${cleanText(plugin, 60)}, which this command does not install`,
+      );
+    }
+  }
+}
+
+export function flagValues(given, name, requires) {
+  const entries = [...(given.get(name) ?? [])];
+  for (const [key, value] of entries) {
+    const requirement = requires.find(
+      (item) => item.kind === "config" && item.key === key,
+    );
+    const shown = `--plugin-config ${name}.${cleanText(key, 60)}`;
+    if (requirement === undefined) {
+      throw usageError(`${shown}: ${name} has no such setting`);
+    }
+    const problem = configProblem(requirement, value);
+    if (problem !== null) throw usageError(`${shown} ${problem}`);
+  }
+  return Object.fromEntries(entries);
+}
+
+export function noteUnused(tools, given, name) {
+  if (!given.has(name)) return;
+  if (tools.openWorkspace().manifest.pluginGet(name) === undefined) {
+    tools.io.out(
+      `Note: nothing is installed for ${cleanText(name, 60)}, so --plugin-config was not stored.`,
+    );
+    return;
+  }
+  const flags = [...given.get(name)].map(
+    ([key, value]) =>
+      `--plugin-config ${name}.${cleanText(key, 60)}=${cleanText(value, 80)}`,
+  );
+  tools.io.out(
+    `Note: --plugin-config for ${name} was not applied; it is already installed, so run: mca plugin update ${name} ${flags.join(" ")}`,
+  );
+}
+
+export function printConsent(tools, record, { description, leftOut }) {
+  const lines = consentLines(record, {
+    description,
+    leftOut,
+    org: tools.registry.org,
+    width: screenWidth(tools.io.term.columns),
+  });
+  for (const line of [...lines, ...notWiredLines(record)]) tools.io.out(line);
+}
+
+export function printSetupHint(io, { name, contributions }) {
+  if (contributions.commands.setup === undefined) return;
+  io.out(`Next: node .agents/core/bin/mca.mjs plugin ${name} setup`);
+}
+
+export function place(tools) {
+  const { ctx, session } = tools;
+  return {
+    env: ctx.env,
+    homedir: ctx.homedir,
+    platform: ctx.platform ?? process.platform,
+    workspace: session.ws,
+  };
+}
+
+export function storedValues(tools, record) {
+  if (!record.contributions.requires.some((item) => item.kind === "config")) {
+    return {};
+  }
+  const stored = readPluginConfig(record.name, place(tools));
+  if (!stored.ok) {
+    throw new PluginError(
+      "PLUGIN_CONFIG",
+      `Cannot use ${stored.path}: ${stored.reason}; fix or move it and run again`,
+    );
+  }
+  return stored.values;
+}
+
+function recordedValues(tools, record, owned, given) {
+  return { ...storedValues(tools, record), ...owned.choices, ...given };
+}
+
+function settingsCandidate(tools, owned, given, named) {
+  return {
+    name: owned.name,
+    requires: owned.contributions.requires,
+    harnesses: owned.contributions.harnesses,
+    values: recordedValues(tools, owned, owned, given),
+    given,
+    named,
+    previous: owned,
+  };
+}
+
+export function candidate(fetched, { values, named, previous }) {
+  const { manifest } = fetched.verified;
+  return {
+    name: manifest.name,
+    requires: manifest.requires,
+    harnesses: manifest.harnesses,
+    values,
+    named,
+    fetched,
+    previous,
+  };
+}
+
+async function settle(tools, candidates, options) {
+  const { ctx, io } = tools;
+  const guided = io.interactive && !options.yes;
+  const settled = await settleRequirements(candidates, {
+    ...place(tools),
+    spawn: ctx.spawn,
+    ui: guided
+      ? { out: io.out, ask: (question) => reply(tools, question) }
+      : null,
+  });
+  if (settled.outcome === "cancelled") {
+    throw new PluginError("ABORTED", "Cancelled; nothing was changed");
+  }
+  if (!guided) {
+    for (const item of [...settled.refused, ...settled.skipped]) {
+      for (const line of missingLines(item.name, item.unmet)) io.out(line);
+    }
+  }
+  if (settled.outcome === "refused") {
+    throw new PluginError(
+      "PLUGIN_UNMET",
+      "Nothing was changed; meet the requirements listed above, then run the command again",
+    );
+  }
+  return settled;
+}
+
+function noteChoices(tools, { name, fetched, previous }, values) {
+  const { contributions } = fetched?.record ?? previous;
+  const next = chosenValues(contributions, values);
+  for (const [key, value] of Object.entries(previous.choices ?? {})) {
+    if (next[key] === undefined || next[key] === value) continue;
+    tools.io.out(`${name} ${key}: ${value} -> ${next[key]}`);
+  }
+}
+
+function answered(values, { previous, given = {} }) {
+  const kept = previous?.choices ?? {};
+  return Object.fromEntries(
+    Object.entries(values).filter(
+      ([key, value]) => Object.hasOwn(given, key) || kept[key] !== value,
+    ),
+  );
+}
+
+export function commit(tools, wanted, values) {
+  const { name, fetched, previous } = wanted;
+  const session = tools.openWorkspace();
+  assertCurrentVouched(session.engineDir, session.vouched);
+  if (previous !== undefined) noteChoices(tools, wanted, values);
+  tellOwnServers(tools, fetched?.record ?? previous, values);
+  const stored = answered(values, wanted);
+  const staged =
+    Object.keys(stored).length === 0
+      ? null
+      : stagePluginConfig(name, stored, place(tools));
+  let change;
+  try {
+    change =
+      fetched === undefined
+        ? reconfigure(tools, { previous, values })
+        : store(tools, fetched, { previous, values });
+  } catch (error) {
+    staged?.discard();
+    throw error;
+  }
+  staged?.commit();
+  assertGone(name, change.left);
+  return change.active;
+}
+
+async function add(tools, spec, options) {
+  const { io, session, registry } = tools;
+  const parsed = parsePluginSpec(spec);
+  const source = await sourceOf(tools, parsed);
+  const revision = await revisionOf(tools, parsed, source);
+  const fetched = await fetchPlugin(tools, source, revision);
+  const { record, verified } = fetched;
+  assertFlagPlugins(options.given, [record.name]);
+  const values = flagValues(
+    options.given,
+    record.name,
+    verified.manifest.requires,
+  );
+  const owned = session.manifest.pluginGet(record.name);
+  if (owned !== undefined) {
+    if (owned.repo === record.repo && owned.commit === record.commit) {
+      io.out(`${record.name} ${record.version} is already installed.`);
+      noteUnused(tools, options.given, record.name);
+      return 0;
+    }
+    throw new PluginError(
+      "PLUGIN_INSTALLED",
+      `${record.name} is already installed from ${owned.repo}; run mca plugin update ${record.name}, or remove it first`,
+    );
+  }
+  assertCompatible(tools, fetched);
+  printConsent(tools, record, {
+    description: verified.manifest.description,
+    leftOut: verified.leftOut,
+  });
+  tellOwnServers(tools, record, { ...storedValues(tools, record), ...values });
+  const trusted = inOrganization(record);
+  if (options.yes && !trusted && !options.trust) {
+    throw new PluginError(
+      "PLUGIN_UNTRUSTED",
+      `Not from ${registry.org}: add --trust-plugin to install it without asking`,
+    );
+  }
+  const question = installQuestion("Install", record, registry.org);
+  const accepted = options.yes || (await ask(tools, question, trusted));
+  if (!accepted) {
+    throw new PluginError(
+      "ABORTED",
+      io.interactive
+        ? "Nothing was changed"
+        : "Nothing was changed; read the list above, then rerun with --yes",
+    );
+  }
+  const wanted = candidate(fetched, {
+    values: withStored(tools, record, values),
+    named: true,
+  });
+  const { ready } = await settle(tools, [wanted], options);
+  if (ready.length === 0) {
+    throw new PluginError(
+      "ABORTED",
+      `Skipped ${record.name}; nothing was changed`,
+    );
+  }
+  const active = commit(tools, wanted, ready[0].values);
+  recordDeclined(tools.openWorkspace, { drop: [record.name] });
+  const hint = active ? ` ${NEW_SESSION}` : "";
+  io.out(`Installed ${record.name} ${record.version}.${hint}`);
+  printSetupHint(io, record);
+  return 0;
+}
+
+async function installedSource(tools, owned) {
+  if (!owned.repo.startsWith(URL_BASE)) return localSource(tools, owned.repo);
+  return repoSource(tools, owned.repo.slice(URL_BASE.length));
+}
+
+function releaseWarnings(owned, source, tags) {
+  const kept = "the installed one is kept.";
+  if (owned.ref === owned.commit) {
+    if (source.target.repo === undefined || onRelease(tags, owned.commit)) {
+      return [];
+    }
+    return [
+      `Warning: ${owned.name} was installed from a commit that is on no release of the repository; it may come from anyone.`,
+    ];
+  }
+  const current = tags.find((item) => item.tag === owned.ref);
+  if (current === undefined) {
+    return [`Warning: ${owned.name} tag ${owned.ref} is gone; ${kept}`];
+  }
+  if (current.commit === owned.commit) return [];
+  return [
+    `Warning: ${owned.name} tag ${owned.ref} now points at another commit; ${kept}`,
+  ];
+}
+
+async function prepareUpdate(tools, owned, options) {
+  const { io, registry } = tools;
+  const source = await installedSource(tools, owned);
+  const tags = await tools.fetcher.tags(source.target);
+  const newest = newestRelease(tags);
+  for (const line of releaseWarnings(owned, source, tags)) io.out(line);
+  const newer =
+    newest !== null && compareVersions(newest.tag.slice(1), owned.version) > 0;
+  if (!newer) {
+    io.out(`${owned.name}: up to date (${owned.version})`);
+    const given = flagValues(
+      options.given,
+      owned.name,
+      owned.contributions.requires,
+    );
+    return Object.keys(given).length === 0
+      ? null
+      : settingsCandidate(tools, owned, given, options.named);
+  }
+  const fetched = await fetchPlugin(tools, source, {
+    ref: newest.tag,
+    commit: newest.commit,
+    tag: newest.tag,
+  });
+  const { record, verified } = fetched;
+  if (record.name !== owned.name) {
+    throw new PluginError(
+      "PLUGIN_REFUSED",
+      `${owned.name} is now called ${record.name}; not updated`,
+    );
+  }
+  const given = flagValues(
+    options.given,
+    owned.name,
+    verified.manifest.requires,
+  );
+  assertCompatible(tools, fetched);
+  const before = completeRecord(tools.session.ws, owned);
+  const shown = { org: registry.org, width: screenWidth(io.term.columns) };
+  for (const line of [
+    ...updateLines(before, record, shown),
+    ...notWiredLines(record),
+  ]) {
+    io.out(line);
+  }
+  tellOwnServers(tools, record, recordedValues(tools, record, owned, given));
+  const edited = changedFiles(tools.session.ws, owned);
+  if (edited.length > 0) {
+    io.out(
+      `  Edited here since install (moved aside on update): ${edited.join(", ")}`,
+    );
+  }
+  const trusted = inOrganization(record);
+  const quiet = trusted && sameReview(before, record);
+  if (options.yes && !quiet && !options.trust) {
+    io.out(
+      `Skipped ${owned.name}: it comes from outside ${registry.org}, or its license or what it adds changed; run without --yes, or add --trust-plugin`,
+    );
+    noteUnused(tools, options.given, owned.name);
+    return null;
+  }
+  const question = installQuestion("Update", record, registry.org);
+  const accepted = options.yes || (await ask(tools, question, trusted));
+  if (!accepted) {
+    io.out(`Skipped ${owned.name}`);
+    noteUnused(tools, options.given, owned.name);
+    return null;
+  }
+  return {
+    ...candidate(fetched, {
+      values: recordedValues(tools, record, owned, given),
+      named: options.named,
+      previous: owned,
+    }),
+    given,
+  };
+}
+
+export async function update(tools, name, options) {
+  const { io, session } = tools;
+  const owned = session.manifest
+    .pluginList()
+    .filter((item) => name === undefined || item.name === name);
+  if (name !== undefined && owned.length === 0) {
+    throw new PluginError(
+      "PLUGIN_NOT_INSTALLED",
+      `${cleanText(name, 60)} is not an installed plugin`,
+    );
+  }
+  assertFlagPlugins(
+    options.given,
+    owned.map((item) => item.name),
+  );
+  let updated = 0;
+  let activated = false;
+  let code = 0;
+  const attempt = async (itemName, work) => {
+    try {
+      return await work();
+    } catch (error) {
+      const known =
+        error instanceof InstallerError ||
+        error instanceof PluginError ||
+        error instanceof RegistryError;
+      if (!known || options.unreached?.has(error.code)) throw error;
+      if (options.unreached && KEPT_CODES.has(error.code)) {
+        io.out(`${error.message}; the installed one is kept`);
+        return null;
+      }
+      io.err(`mca: ${itemName}: ${error.message} [${error.code}]`);
+      code = 1;
+      return null;
+    }
+  };
+  const wanted = [];
+  for (const item of owned) {
+    const next = await attempt(item.name, () =>
+      prepareUpdate(tools, item, { ...options, named: name !== undefined }),
+    );
+    if (next !== null) wanted.push(next);
+  }
+  const { ready, skipped } = await settle(tools, wanted, options);
+  for (const item of skipped) io.out(`Skipped ${item.name}`);
+  for (const { name: itemName, values } of ready) {
+    const next = wanted.find((item) => item.name === itemName);
+    await attempt(itemName, async () => {
+      activated = commit(tools, next, values) || activated;
+      updated += 1;
+    });
+  }
+  io.out(`Updated ${updated} plugin(s).`);
+  if (activated) io.out(NEW_SESSION);
+  return code;
+}
+
+function trustNote(record) {
+  if (inOrganization(record)) return "in org";
+  return record.inOrg
+    ? "outside org (commit not confirmed on a release)"
+    : "outside org";
+}
+
+function list(session, io) {
+  const installed = session.manifest.pluginList();
+  if (installed.length === 0) io.out("No plugins installed.");
+  for (const item of installed) {
+    const edited = changedFiles(session.ws, item).length;
+    io.out(
+      [
+        `${item.name} ${item.version}`,
+        `${item.repo}@${item.commit.slice(0, 8)}`,
+        item.license ?? "no license",
+        trustNote(item),
+        ...(edited > 0
+          ? [`${edited} file(s) changed here, so it is not compiled`]
+          : []),
+      ].join("  "),
+    );
+  }
+  return 0;
+}
+
+async function search(tools, words) {
+  const { io, session, registry } = tools;
+  const { candidates, needsKit, skipped } = await registry.search();
+  const needle = words.join(" ").toLowerCase();
+  const matches = [...candidates, ...needsKit].filter((item) =>
+    `${item.name} ${item.repo} ${item.description}`
+      .toLowerCase()
+      .includes(needle),
+  );
+  for (const item of matches) {
+    const notes = [
+      ...(session.manifest.pluginGet(item.name) ? ["installed"] : []),
+      ...(needsNewerKit(item.minKit, session.engineVersion)
+        ? [`needs kit ${item.minKit}`]
+        : []),
+      ...(systemProblem(item.manifest?.systems, place(tools).platform) === null
+        ? []
+        : ["not for this OS"]),
+    ];
+    io.out(
+      [
+        item.name,
+        item.tag,
+        item.manifest?.license ?? item.license ?? "no license",
+        item.repo,
+        ...notes,
+      ].join("  "),
+    );
+    const about = item.description
+      ? fit(
+          `  Says about itself: ${item.description}`,
+          screenWidth(io.term.columns),
+        )
+      : [];
+    for (const line of about) io.out(line);
+  }
+  if (matches.length === 0) io.out(`No plugins found in ${registry.org}.`);
+  for (const item of skipped) {
+    io.out(`Not listed: ${item.repo} (${item.reason})`);
+  }
+  return 0;
+}
+
+function recommendsItself(session, name) {
+  const path = join(session.ws, pluginRoot(name), MANIFEST_FILE);
+  const source = readRegularFile(path, MANIFEST_LIMITS.bytes);
+  const parsed = parseManifest(source ?? "");
+  return parsed.ok && parsed.manifest.recommend !== undefined;
+}
+
+export function remove(openWorkspace, name, ctx, io) {
+  const session = openWorkspace();
+  const offeredAgain =
+    session.manifest.pluginGet(name) !== undefined &&
+    recommendsItself(session, name);
+  const left = locked(session, () => {
+    const previous = session.manifest.pluginGet(name);
+    const change = changeDeps(session, io, { previous, next: null });
+    removePlugin(session, name, change.deps);
+    return change.left;
+  });
+  if (offeredAgain) recordDeclined(openWorkspace, { add: [name] });
+  if (left.length === 0) io.out(`Removed ${name}.`);
+  const settings = pluginConfigPath(name, ctx);
+  if (lstatSync(settings, { throwIfNoEntry: false }) !== undefined) {
+    io.out(
+      `Your settings for ${name} stay in ${settings}; delete that file if you no longer want them.`,
+    );
+  }
+  report(session, io);
+  assertGone(name, left);
+  return 0;
+}
+
+export async function commandPlugin(
+  values,
+  positionals,
+  ctx,
+  io,
+  openWorkspace,
+) {
+  const [action, ...rest] = positionals;
+  const [target] = rest;
+  const options = {
+    yes: Boolean(values.yes),
+    trust: Boolean(values["trust-plugin"]),
+  };
+  const single = rest.length === 1;
+  const known =
+    (action === "add" && single) ||
+    (action === "remove" && single) ||
+    (action === "update" && rest.length <= 1) ||
+    (action === "list" && rest.length === 0) ||
+    action === "search";
+  if (!known) throw usageError(USAGE);
+  const given = configFlags(values["plugin-config"]);
+  if (given.size > 0 && action !== "add" && action !== "update") {
+    throw usageError("--plugin-config belongs to plugin add and plugin update");
+  }
+  options.given = given;
+  if (action === "list") return list(openWorkspace(), io);
+  if (action === "remove") return remove(openWorkspace, target, ctx, io);
+  const tools = toolbox(ctx, io, openWorkspace);
+  if (action === "add") return add(tools, target, options);
+  if (action === "update") return update(tools, target, options);
+  return search(tools, rest);
+}

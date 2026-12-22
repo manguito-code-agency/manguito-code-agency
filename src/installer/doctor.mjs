@@ -35,6 +35,7 @@ import {
   programIsAllowed,
 } from "./skills.mjs";
 import { permissionsHealth } from "./permissions.mjs";
+import { statusLineHealth } from "./statusline.mjs";
 import { skillRoot } from "./lock-guard.mjs";
 import {
   frontmatterProblem,
@@ -56,6 +57,7 @@ import {
   supportsOnFailure,
 } from "../../payload/core/lib/doctor/claude-version.mjs";
 import { canonicalPath } from "../../payload/core/lib/canonical-path.mjs";
+import { oneLine } from "../../payload/core/lib/doctor/message.mjs";
 import { loadRoles } from "../../payload/core/lib/compiler/roles.mjs";
 
 function checkVouched(add, { dir, id, packageRoot }) {
@@ -274,7 +276,7 @@ function skillFileState(ws, name, base) {
   }
 }
 
-function checkSkillPrograms(add, { ws, root, lock }) {
+function checkSkillPrograms(add, { ws, root, lock, engineDir }) {
   let catalog;
   try {
     catalog = loadCatalog(root, effectiveKit(ws, root));
@@ -286,7 +288,7 @@ function checkSkillPrograms(add, { ws, root, lock }) {
     const base = catalog.find((e) => e.name === owned.name);
     const program = base?.program ?? [];
     if (program.length === 0) continue;
-    const allowed = programIsAllowed(ws, owned.name);
+    const allowed = programIsAllowed(ws, owned.name, engineDir);
     const present = programPresent(ws, owned.name, program);
     const id = `${owned.name}-program`;
     const file = skillFileState(ws, owned.name, base);
@@ -342,15 +344,18 @@ function reportOffers(add, { id, offers, okMessage, warn }) {
   for (const entry of offers) add(id, "warn", warn(entry));
 }
 
-export function runDoctor({
+export async function runDoctor({
   workspace,
   engineHome,
   homedir,
   pathOptions = {},
   packageRoot,
+  env,
+  spawn,
 }) {
   const checks = [];
-  const add = (id, status, message) => checks.push({ id, status, message });
+  const add = (id, status, message) =>
+    checks.push({ id, status, message: oneLine(message) });
   const ws = canonicalPath(workspace);
   for (const problem of kitSafetyProblems(ws)) {
     add(
@@ -399,14 +404,16 @@ export function runDoctor({
   const claudeVersion = root ? detectClaudeVersion(pathOptions) : null;
   if (root) {
     checks.push(
-      ...runWorkspaceChecks({
+      ...(await runWorkspaceChecks({
         ws,
         kit: effectiveKit(ws, root),
         lock,
         homedir,
         currentVersion: engine.id,
         claudeVersion: () => claudeVersion,
-      }),
+        env,
+        spawn,
+      })),
     );
   }
   for (const owned of lock.thirdParty) {
@@ -418,7 +425,7 @@ export function runDoctor({
       );
   }
   if (root) checkSkillOffers(add, { ws, root, lock });
-  if (root) checkSkillPrograms(add, { ws, root, lock });
+  if (root) checkSkillPrograms(add, { ws, root, lock, engineDir: engine.dir });
   if (root) {
     for (const item of permissionsHealth({
       ws,
@@ -429,6 +436,12 @@ export function runDoctor({
       add("permissions", item.status, item.message);
     }
     const kit = effectiveKit(ws, root);
+    const statusLine = statusLineHealth({
+      workspace: ws,
+      lock,
+      enabled: kit.harnesses?.claude?.enabled === true,
+    });
+    if (statusLine) add("statusline", statusLine.status, statusLine.message);
     if (
       permissionsSetting(kit) === "on" &&
       kit.harnesses?.claude?.enabled === true &&

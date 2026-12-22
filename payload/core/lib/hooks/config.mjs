@@ -4,19 +4,40 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { currentId } from "../engine-current.mjs";
 import { defaultKitPath, loadKit } from "../compiler/kit.mjs";
-import { inspectWorkspaceFrom } from "../workspace-root.mjs";
+import { inspectWorkspaceFrom, trustVerdict } from "../workspace-root.mjs";
 import { trustedEngineDirs } from "../workspace-trust.mjs";
 
 const hereCore = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const DEFAULT_BRANCHES = ["main", "master"];
 
-export function inspectWorkspace(
-  starts,
-  { env = process.env, homedir = osHomedir() } = {},
-) {
-  return inspectWorkspaceFrom(starts, {
+function trustOptions({ env = process.env, homedir = osHomedir() } = {}) {
+  return {
     coreDir: hereCore,
     engineDirs: trustedEngineDirs({ env, homedir, coreDir: hereCore }),
-  });
+  };
+}
+
+export function inspectWorkspace(starts, options) {
+  return inspectWorkspaceFrom(starts, trustOptions(options));
+}
+
+function* upward(start) {
+  let dir = resolve(start);
+  for (;;) {
+    yield dir;
+    if (dirname(dir) === dir) return;
+    dir = dirname(dir);
+  }
+}
+
+export function lapsedWorkspace(starts, options) {
+  const trust = trustOptions(options);
+  for (const start of starts.filter(Boolean)) {
+    for (const dir of upward(start)) {
+      if (trustVerdict(dir, trust).reason !== null) return dir;
+    }
+  }
+  return null;
 }
 
 export function findWorkspace(starts, options) {
@@ -44,6 +65,29 @@ export function loadKitSafe(workspace) {
       return null;
     }
   }
+}
+
+function strings(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry) => typeof entry === "string");
+}
+
+export function lapsedKit(workspace) {
+  const base = fallbackKit();
+  const { guard } = base.gates;
+  const own = loadKitSafe(workspace)?.gates?.guard;
+  const tightened = (key, builtIn) => [
+    ...new Set([...strings(guard[key] ?? builtIn), ...strings(own?.[key])]),
+  ];
+  const protectedBranches = tightened("protectedBranches", DEFAULT_BRANCHES);
+  const readOnlyPaths = tightened("readOnlyPaths", []);
+  return {
+    ...base,
+    gates: {
+      guard: { ...guard, protectedBranches, readOnlyPaths },
+      helpers: { enabled: true },
+    },
+  };
 }
 
 export function skipVariable(key) {
@@ -78,8 +122,15 @@ function childRepos(workspace, kit) {
   );
 }
 
-export function buildContext({ workspace, kit, env, homedir = osHomedir() }) {
+export function buildContext({
+  workspace,
+  kit,
+  env,
+  homedir = osHomedir(),
+  unreviewed = null,
+}) {
   const coreDir = hereCore;
+  const roots = unreviewed === null ? [workspace] : [workspace, unreviewed];
   return {
     workspace,
     kit,
@@ -87,6 +138,10 @@ export function buildContext({ workspace, kit, env, homedir = osHomedir() }) {
     homedir,
     coreDir,
     engineDirs: trustedEngineDirs({ env, homedir, coreDir }),
-    repoDirs: () => childRepos(workspace, kit),
+    roots,
+    repoDirs: () => [
+      ...childRepos(workspace, kit),
+      ...roots.slice(1).flatMap((root) => [root, ...childRepos(root, kit)]),
+    ],
   };
 }

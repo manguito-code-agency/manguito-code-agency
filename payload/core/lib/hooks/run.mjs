@@ -4,6 +4,8 @@ import {
   buildContext,
   fallbackKit,
   inspectWorkspace,
+  lapsedKit,
+  lapsedWorkspace,
   loadKitSafe,
   skipVariable,
 } from "./config.mjs";
@@ -44,6 +46,11 @@ function runGates(event, ctx) {
   return combine(results);
 }
 
+function kitFor(trusted, root) {
+  if (trusted) return loadKitSafe(trusted);
+  return root === null ? fallbackKit() : lapsedKit(root);
+}
+
 function dispatch({ adapter, eventName, stdin, env, started }) {
   const normalized = adapter.normalize(stdin, env);
   if (!normalized) return "";
@@ -55,7 +62,9 @@ function dispatch({ adapter, eventName, stdin, env, started }) {
     homedir,
   });
   const workspace = trusted ?? resolve(starts.find(Boolean) ?? process.cwd());
-  const kit = trusted ? loadKitSafe(trusted) : fallbackKit();
+  const root =
+    reason === null ? null : lapsedWorkspace(starts, { env, homedir });
+  const kit = kitFor(trusted, root);
   if (!kit) return "";
   event.workspaceDir = workspace;
   event.paths = event.paths.map((path) =>
@@ -67,8 +76,10 @@ function dispatch({ adapter, eventName, stdin, env, started }) {
       kit,
       env,
       homedir,
+      unreviewed: root,
     }),
     started,
+    lapsed: root === null ? null : { root, reason },
   };
   const result = runGates(event, ctx);
   const notice =

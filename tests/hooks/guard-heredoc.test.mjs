@@ -732,7 +732,8 @@ const extracted = [
   ["no operator", "ls -la", ["ls -la"]],
   ["a quoted body", "cat <<'E'\nx\ny\nE\nls", ["cat  \nls"]],
   ["a tab-stripped terminator", "cat <<-'E'\nx\n\tE\nls", ["cat  \nls"]],
-  ["a bare word", "cat <<E\nx\nE\nls", ["cat <<E\nx\nE\nls"]],
+  ["a bare word", "cat <<E\nx\nE\nls", ["cat  \nls"]],
+  ["a bare word on a shell", "bash <<E\nx\nE\nls", ["bash <<E\nx\nE\nls"]],
   ["a here-string", "cat <<< hi", ["cat <<< hi"]],
   ["a shell sink", "bash <<'E'\nls\nE", ["bash <<'E'\nls\nE"]],
   ["a later line", "ls\ncat <<'E'\nx\nE", ["ls\ncat <<'E'\nx\nE"]],
@@ -836,3 +837,81 @@ for (const [name, command] of slowShapes) {
     assert.ok(Date.now() - started < 1500);
   });
 }
+
+const WRITTEN = "cat > Dockerfile <<EOF\nFROM node:22\nEOF\n";
+const followedBy = [
+  ["a continued docker build", `${WRITTEN}docker build \\\n  -t x .`, "pass"],
+  [
+    "a continued curl",
+    `${WRITTEN}curl -X POST \\\n  -d @body.json \\\n  https://example.com`,
+    "pass",
+  ],
+  [
+    "a commit message with a blank line",
+    `${WRITTEN}git commit -m "title\n\nbody"`,
+    "pass",
+  ],
+  [
+    "a node script over lines",
+    `${WRITTEN}node -e "\nprocess.exit()\n"`,
+    "pass",
+  ],
+  ["a comment ending in a backslash", `${WRITTEN}ls # x \\\n${PAY}`, "deny"],
+  [
+    "a substitution in the body and a continued line",
+    `cat > n <<EOF\n$(${PAY})\nEOF\nls \\\n-l`,
+    "deny",
+  ],
+];
+
+for (const [name, command, expected] of followedBy) {
+  test(`MCA-420: an unquoted heredoc then ${name} is ${expected}`, () => {
+    assert.equal(shell(command), expected);
+  });
+}
+
+const inBody = [
+  ["arithmetic with a variable", "$((WIDTH*2))", "pass"],
+  ["arithmetic around a call", "$(( $(id -u) + 1 ))", "pass"],
+  ["a nested call", "$(basename $(pwd))", "pass"],
+  ["a nested call in quotes", '$(basename "$(pwd)")', "pass"],
+  ["parentheses in quotes", '$(echo "a (b)")', "pass"],
+  ["a default value", "${A:-x} $(id -u)", "pass"],
+  ["an array length", "${#ARR[@]} and $(id -u)", "pass"],
+  ["a nested heredoc", "$(cat <<IN\nhello\nIN\n)", "pass"],
+  ["a quoted nested heredoc", "$(cat <<'IN'\nhe) llo\nIN\n)", "pass"],
+  ["a delete inside arithmetic", `$(( $(${PAY}) ))`, "deny"],
+  ["a delete in a nested call", `$(basename $(${PAY}))`, "deny"],
+  ["a delete after quoted parentheses", `$(echo "a (b)"; ${PAY})`, "deny"],
+  ["a delete after a quoted closer", `$(echo ")" ; ${PAY})`, "deny"],
+  ["a delete after a quoted brace", `$(echo \${A:-'} ) '; ${PAY})`, "deny"],
+  ["a delete after a comment", `$(echo x # )\n${PAY})`, "deny"],
+  ["a delete after a nested heredoc", `$(cat <<IN\nx\nIN\n${PAY})`, "deny"],
+  ["a delete in a nested heredoc", `$(cat <<IN\n$(${PAY})\nIN\n)`, "deny"],
+  [
+    "a delete in a quoted nested heredoc",
+    `$(cat <<'I'\n$(${PAY})\nI\n)`,
+    "ask",
+  ],
+  ["a subshell that looks like arithmetic", `$((${PAY}) )`, "ask"],
+  ["a subshell pair", `$((ls); (${PAY}))`, "deny"],
+  ["a delete as a default value", `\${A:-$(${PAY})}`, "deny"],
+  ["a delete as an array index", `\${A[$(${PAY})]}`, "deny"],
+  [
+    "calls nested too deep",
+    `${"$(a ".repeat(12)}${PAY}${")".repeat(12)}`,
+    "ask",
+  ],
+];
+
+for (const [name, body, expected] of inBody) {
+  test(`heredoc body with ${name} is ${expected}`, () => {
+    assert.equal(shell(`cat <<EOF\n${body}\nEOF`), expected);
+  });
+}
+
+test("heredoc body the guard cannot read names the cause", () => {
+  const command = "cat <<EOF\n${A[$(id)]}\nEOF";
+  const reason = makeChecker({})(command, ws)?.message;
+  assert.match(reason, /heredoc runs a command from its text/);
+});

@@ -22,6 +22,7 @@ export const templatesDir = join(
 
 const WORKSPACE_ROOT_REPO = new Set(["inside-repo"]);
 const mcaBin = join(repoRoot, "bin", "mca.mjs");
+const noNetwork = new URL("./no-network.mjs", import.meta.url).href;
 export const quiet = ["init", "--yes", "--no-third-party"];
 
 function git(cwd, args) {
@@ -65,7 +66,8 @@ export function makeE2eWorld(template, { workspace = "ws" } = {}) {
     env,
     children: () => listChildren(ws).map((name) => join(ws, name)),
     mca(argv, { cwd = ws, bin = mcaBin, nodeArgs = [], extraEnv = {} } = {}) {
-      const result = spawnSync(process.execPath, [...nodeArgs, bin, ...argv], {
+      const args = ["--import", noNetwork, ...nodeArgs, bin, ...argv];
+      const result = spawnSync(process.execPath, args, {
         cwd,
         env: { ...env, ...extraEnv },
         encoding: "utf8",

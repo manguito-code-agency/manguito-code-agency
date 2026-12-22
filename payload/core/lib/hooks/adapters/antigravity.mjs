@@ -21,6 +21,7 @@ const tools = {
   multi_replace_file_content: "edit",
   read_file: "read",
   search_web: "web",
+  read_url_content: "web",
   invoke_subagent: "agents",
   send_message: "agents",
   manage_task: "agents",

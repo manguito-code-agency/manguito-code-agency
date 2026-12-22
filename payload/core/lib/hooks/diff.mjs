@@ -1,9 +1,11 @@
 import { existsSync, lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { commentOptions, counts, inScope } from "./gates/comments.mjs";
-import { scanText, styleOf } from "./comments-scan.mjs";
+import { SCANNED_PATHSPECS, scanText, styleOf } from "./comments-scan.mjs";
 import { findWorkspace, loadKitSafe } from "./config.mjs";
 import { runGit, runGitNoFilters } from "../git/repo.mjs";
+import { laneChanges } from "../lanes/comments.mjs";
+import { findLane } from "../lanes/paths.mjs";
 import { readRegularFile } from "./regular-file.mjs";
 
 const BASE_CANDIDATES = [
@@ -79,28 +81,23 @@ export function addedLines(diffText) {
   return byFile;
 }
 
-export function diffComments({ repo, base, cwd = process.cwd() }) {
-  const repoDir = resolve(cwd, repo ?? ".");
-  if (!existsSync(repoDir)) {
-    return { code: 2, out: `gate comments: no such folder: ${repoDir}\n` };
-  }
+function laneSource(lane, base, limits) {
+  const label = base ?? "lane-base";
+  const { files, patch } = laneChanges(lane, label, limits);
+  const changed = addedLines(patch);
+  for (const file of files) changed.set(file, null);
+  const { workspace } = lane.meta;
+  return { top: lane.dir, workspace, changed, label };
+}
+
+function repoSource(repoDir, base, cwd) {
   const toplevel = runGit(repoDir, ["rev-parse", "--show-toplevel"]);
   if (!toplevel.ok) {
     return {
-      code: 2,
-      out: `gate comments: ${repoDir} is not a git repository; run \`mca.mjs gate comments --diff <repo>\`\n`,
+      error: `${repoDir} is not a git repository; run \`mca.mjs gate comments --diff <repo>\``,
     };
   }
   const top = toplevel.out.trim();
-  const workspace = findWorkspace([top, cwd]);
-  const kit = workspace ? loadKitSafe(workspace) : null;
-  const options = commentOptions(kit?.gates?.comments);
-  if (base !== undefined && base !== null && base.startsWith("-")) {
-    return {
-      code: 2,
-      out: `gate comments: the base ref must not start with a dash: ${base}\n`,
-    };
-  }
   const baseRef = base ?? defaultBase(top);
   const diff = runGitNoFilters(top, [
     "diff",
@@ -109,10 +106,13 @@ export function diffComments({ repo, base, cwd = process.cwd() }) {
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
+    "--text",
     "--end-of-options",
     baseRef,
+    "--",
+    ...SCANNED_PATHSPECS,
   ]);
-  if (!diff.ok) return { code: 2, out: `gate comments: ${diff.err}\n` };
+  if (!diff.ok) return { error: diff.err };
   const changed = addedLines(diff.out);
   const untracked = runGit(top, [
     "ls-files",
@@ -120,11 +120,50 @@ export function diffComments({ repo, base, cwd = process.cwd() }) {
     "--others",
     "--exclude-standard",
   ]);
-  if (!untracked.ok)
-    return { code: 2, out: `gate comments: ${untracked.err}\n` };
+  if (!untracked.ok) return { error: untracked.err };
   for (const file of untracked.out.split("\0").filter(Boolean)) {
     changed.set(file, null);
   }
+  const workspace = findWorkspace([top, cwd]);
+  return { top, workspace, changed, label: baseRef };
+}
+
+function changesOf(repoDir, base, { cwd, env, timeoutMs }) {
+  try {
+    const lane = findLane(repoDir);
+    return lane === null
+      ? repoSource(repoDir, base, cwd)
+      : laneSource(lane, base, { env, timeoutMs });
+  } catch (error) {
+    if (error.name !== "LaneError") throw error;
+    return { error: error.message };
+  }
+}
+
+export function diffComments({
+  repo,
+  base,
+  cwd = process.cwd(),
+  env = process.env,
+  timeoutMs,
+}) {
+  const repoDir = resolve(cwd, repo ?? ".");
+  if (!existsSync(repoDir)) {
+    return { code: 2, out: `gate comments: no such folder: ${repoDir}\n` };
+  }
+  if (base !== undefined && base !== null && base.startsWith("-")) {
+    return {
+      code: 2,
+      out: `gate comments: the base ref must not start with a dash: ${base}\n`,
+    };
+  }
+  const source = changesOf(repoDir, base ?? undefined, { cwd, env, timeoutMs });
+  if (source.error !== undefined) {
+    return { code: 2, out: `gate comments: ${source.error}\n` };
+  }
+  const { top, workspace, changed } = source;
+  const kit = workspace ? loadKitSafe(workspace) : null;
+  const options = commentOptions(kit?.gates?.comments);
   const findings = [];
   let checked = 0;
   for (const [file, lines] of changed) {
@@ -143,7 +182,8 @@ export function diffComments({ repo, base, cwd = process.cwd() }) {
       findings.push({ ...item, file });
     }
   }
-  const label = baseRef.length === 40 ? baseRef.slice(0, 10) : baseRef;
+  const label =
+    source.label.length === 40 ? source.label.slice(0, 10) : source.label;
   if (findings.length === 0) {
     return {
       code: 0,

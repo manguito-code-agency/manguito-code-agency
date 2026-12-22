@@ -1,6 +1,8 @@
 import { resolve } from "node:path";
 import {
   ASSIGNMENT,
+  ddOutput,
+  isWrapper,
   parseWrapper,
   programName,
   wrapperTable,
@@ -9,7 +11,7 @@ import {
 const SHELL_ESCAPABLE = /[\s'"$`&;|()<>*?\\]/;
 const FD_PREFIX = String.raw`(?:\d*|\{[A-Za-z_][A-Za-z0-9_]*\})`;
 const REDIRECT_OPERATOR = new RegExp(
-  `^${FD_PREFIX}(?:>&|<&|>>|>\\||>|<>|<<<|<)`,
+  `^(?:${FD_PREFIX}(?:>&|<&|>>|>\\||>|<>|<<<|<)|&>>?)`,
 );
 const WRITE_OPERATOR = new RegExp(`^(?:${FD_PREFIX}(?:>&|>>|>\\||>|<>)|&>>?)`);
 const DESCRIPTOR_WORD = /^(?:\d+-?|-)$/;
@@ -42,6 +44,31 @@ const MAX_BRACE_READINGS = 4;
 const MAX_EXPANSIONS = 64;
 const NO_NAMES = new Set();
 const COMMENT_LEADERS = /[\s;&|()]/;
+const ANSI = "$'";
+const DISOWN_MARKS = new Set(["!", "|"]);
+const DISOWN_MARK = /&[!|]/;
+const OPERATOR_PREFIX = /^(?:\d*|\{[A-Za-z_][A-Za-z0-9_]*\})?[<>&|]*$/;
+const SIMPLE_ESCAPES = {
+  a: "\x07",
+  b: "\b",
+  e: "\x1b",
+  E: "\x1b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+  "?": "?",
+};
+const NUMERIC_ESCAPES = {
+  x: { pattern: /^[0-9A-Fa-f]{1,2}/, radix: 16 },
+  u: { pattern: /^[0-9A-Fa-f]{1,4}/, radix: 16 },
+  U: { pattern: /^[0-9A-Fa-f]{1,8}/, radix: 16 },
+};
+const OCTAL_ESCAPE = /^[0-7]{1,3}/;
 const SEPARATOR_LISTS = new WeakMap();
 
 export { CLOSING_WORDS, OPENING_WORDS };
@@ -62,6 +89,46 @@ function startsWord(previous) {
 function commentEnd(command, at) {
   const end = command.indexOf("\n", at);
   return end === -1 ? command.length : end;
+}
+
+function codePoint(value) {
+  return value > 0x10ffff ? "\ufffd" : String.fromCodePoint(value);
+}
+
+function readAnsiEscape(text, at) {
+  const code = text[at + 1];
+  const rest = text.slice(at + 2);
+  const simple = SIMPLE_ESCAPES[code];
+  if (simple !== undefined) return { text: simple, end: at + 1, nul: false };
+  const numeric = NUMERIC_ESCAPES[code];
+  const digits = numeric === undefined ? null : numeric.pattern.exec(rest);
+  if (digits !== null) {
+    const value = Number.parseInt(digits[0], numeric.radix);
+    return {
+      text: codePoint(value),
+      end: at + 1 + digits[0].length,
+      nul: value === 0,
+    };
+  }
+  const octal = OCTAL_ESCAPE.exec(text.slice(at + 1));
+  if (octal !== null) {
+    const value = Number.parseInt(octal[0], 8) & 0xff;
+    return {
+      text: String.fromCharCode(value),
+      end: at + octal[0].length,
+      nul: value === 0,
+    };
+  }
+  if (code === "c" && at + 2 < text.length) {
+    const control =
+      text[at + 2] === "?" ? 0x7f : text.charCodeAt(at + 2) & 0x1f;
+    return {
+      text: String.fromCharCode(control),
+      end: at + 2,
+      nul: control === 0,
+    };
+  }
+  return { text: `\\${code}`, end: at + 1, nul: false };
 }
 
 export class Undecidable extends Error {
@@ -100,7 +167,14 @@ function endsCaseClause(command, at) {
 
 function scanSegments(
   command,
-  { splitAmpersand, splitCombined, nested, comments = false },
+  {
+    splitAmpersand,
+    splitCombined,
+    nested,
+    comments = false,
+    ansi = false,
+    disown = false,
+  },
 ) {
   const segments = [];
   const after = [];
@@ -125,12 +199,12 @@ function scanSegments(
     if (quote === "'") {
       current += ch;
       if (ch === "'") quote = null;
-    } else if (quote === '"') {
+    } else if (quote === '"' || quote === ANSI) {
       current += ch;
       if (ch === "\\" && i + 1 < command.length) {
         i += 1;
         current += command[i];
-      } else if (ch === '"') {
+      } else if (ch === (quote === ANSI ? "'" : '"')) {
         quote = null;
       }
     } else if (
@@ -144,6 +218,10 @@ function scanSegments(
       i = end - 1;
     } else if (ch === "\\" && i + 1 < command.length) {
       current += ch + command[i + 1];
+      i += 1;
+    } else if (ansi && ch === "$" && command[i + 1] === "'") {
+      quote = ANSI;
+      current += ANSI;
       i += 1;
     } else if (ch === "'" || ch === '"') {
       quote = ch;
@@ -183,6 +261,9 @@ function scanSegments(
       current += ch;
     } else if (ch === "&" && command[i + 1] === ">" && !splitCombined) {
       current += ch;
+    } else if (ch === "&" && disown && DISOWN_MARKS.has(command[i + 1])) {
+      flush("&");
+      i += 1;
     } else if (SEPARATORS.has(ch)) {
       flush(ch);
     } else {
@@ -207,7 +288,7 @@ const NESTED_READINGS = AMPERSAND_READINGS.map((reading) => ({
   ...reading,
   nested: true,
 }));
-const PIECES_READING = PLAIN_READINGS[1];
+const PIECES_READING = { ...PLAIN_READINGS[1], disown: true };
 
 export function splitSegments(command) {
   return scanSegments(command, PIECES_READING);
@@ -226,9 +307,23 @@ function unique(lists) {
 }
 
 function readingModes(command) {
-  const base = [...PLAIN_READINGS, ...NESTED_READINGS];
-  if (!command.includes("#")) return base;
-  return [...base, ...base.map((reading) => ({ ...reading, comments: true }))];
+  let modes = [...PLAIN_READINGS, ...NESTED_READINGS];
+  if (command.includes(ANSI)) {
+    modes = [...modes, ...modes.map((reading) => ({ ...reading, ansi: true }))];
+  }
+  if (DISOWN_MARK.test(command)) {
+    modes = [
+      ...modes,
+      ...modes
+        .filter((reading) => reading.splitAmpersand)
+        .map((reading) => ({ ...reading, disown: true })),
+    ];
+  }
+  if (!command.includes("#")) return modes;
+  return [
+    ...modes,
+    ...modes.map((reading) => ({ ...reading, comments: true })),
+  ];
 }
 
 export function splitReadings(command) {
@@ -264,7 +359,7 @@ function bodyEnd(text) {
 export function tokenize(
   segment,
   platform = process.platform,
-  { framed = false } = {},
+  { framed = false, ansi = false, uncommented = false } = {},
 ) {
   const opened = segment.replace(/^\(+/, "");
   const text = framed
@@ -276,18 +371,27 @@ export function tokenize(
   let current = "";
   let inToken = false;
   let quote = null;
+  let truncated = false;
+  let ampersandAt = -1;
+  let verified = -1;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     const found = framed && quote === null ? openerAt(text, i) : null;
-    const opener = frames.length > 0 || found?.text[0] === "$" ? found : null;
-    if (opener !== null) {
+    if (found !== null) {
       inToken = true;
-      frames.push(opener.closer);
-      current += opener.text;
+      frames.push(found.closer);
+      current += found.text;
       i += 1;
     } else if (frames.length > 0) {
       current += ch;
-      if (quote === "'") {
+      if (quote === ANSI) {
+        if (ch === "\\" && i + 1 < text.length) {
+          i += 1;
+          current += text[i];
+        } else if (ch === "'") {
+          quote = null;
+        }
+      } else if (quote === "'") {
         if (ch === "'") quote = null;
       } else if (quote === '"') {
         if (ch === "\\" && i + 1 < text.length) {
@@ -299,12 +403,28 @@ export function tokenize(
       } else if (ch === "\\" && i + 1 < text.length) {
         i += 1;
         current += text[i];
+      } else if (ansi && ch === "$" && text[i + 1] === "'") {
+        quote = ANSI;
+        i += 1;
+        current += "'";
       } else if (ch === "'" || ch === '"') {
         quote = ch;
       } else if (ch === "`") {
         toggleBacktick(frames);
       } else {
         trackFrame(frames, ch);
+      }
+    } else if (quote === ANSI) {
+      if (ch === "'") {
+        quote = null;
+        truncated = false;
+      } else if (ch === "\\" && i + 1 < text.length) {
+        const escape = readAnsiEscape(text, i);
+        truncated ||= escape.nul;
+        if (!truncated) current += escape.text;
+        i = escape.end;
+      } else if (!truncated) {
+        current += ch;
       }
     } else if (quote === "'") {
       if (ch === "'") quote = null;
@@ -329,10 +449,14 @@ export function tokenize(
       current += ch;
     } else if (framed && ch === ")" && i >= end) {
       break;
+    } else if (uncommented && ch === "#" && !inToken) {
+      break;
     } else if (/\s/.test(ch)) {
       if (inToken) tokens.push(current);
       current = "";
       inToken = false;
+      ampersandAt = -1;
+      verified = -1;
     } else if (ch === "\\" && i + 1 < text.length) {
       inToken = true;
       if (platform === "win32" && !SHELL_ESCAPABLE.test(text[i + 1])) {
@@ -341,11 +465,30 @@ export function tokenize(
         current += text[i + 1];
         i += 1;
       }
+    } else if (ansi && ch === "$" && text[i + 1] === "'") {
+      inToken = true;
+      quote = ANSI;
+      truncated = false;
+      i += 1;
     } else if (ch === "'" || ch === '"') {
       inToken = true;
       quote = ch;
+    } else if ((ch === ">" || ch === "<") && inToken && text[i + 1] !== "(") {
+      if (current.length === verified || OPERATOR_PREFIX.test(current)) {
+        current += ch;
+      } else {
+        const glued = ampersandAt === current.length - 1 && ch === ">";
+        tokens.push(glued ? current.slice(0, -1) : current);
+        current = glued ? `&${ch}` : ch;
+        ampersandAt = -1;
+      }
+      verified = current.length;
     } else {
       inToken = true;
+      if (ch === "&") ampersandAt = current.length;
+      if ((ch === "&" || ch === "|") && current.length === verified) {
+        verified += 1;
+      }
       current += ch;
     }
   }
@@ -353,19 +496,37 @@ export function tokenize(
   return tokens;
 }
 
-export function tokenizeFloor(segment, platform = process.platform) {
+const FRAMED_HINT = /[$`]|[<>]\(/;
+
+function tokenizerReadings(segment, platform, options = {}) {
   const platforms = platform === "win32" ? [platform, "linux"] : [platform];
-  return unique(platforms.map((reading) => tokenize(segment, reading)));
+  const ansi = segment.includes(ANSI) ? [true, false] : [false];
+  return ansi.flatMap((reading) =>
+    platforms.map((name) =>
+      tokenize(segment, name, { ...options, ansi: reading }),
+    ),
+  );
+}
+
+export function uncommentedReadings(segment, platform = process.platform) {
+  if (!segment.includes("#")) return [];
+  return tokenizerReadings(segment, platform, {
+    framed: true,
+    uncommented: true,
+  });
+}
+
+export function tokenizeFloor(segment, platform = process.platform) {
+  return unique(tokenizerReadings(segment, platform));
 }
 
 export function tokenizeReadings(segment, platform = process.platform) {
   const base = tokenizeFloor(segment, platform);
-  if (!(segment.includes("$") || segment.includes("`"))) return base;
-  const platforms = platform === "win32" ? [platform, "linux"] : [platform];
-  const framed = platforms.map((reading) =>
-    tokenize(segment, reading, { framed: true }),
-  );
-  return unique([...base, ...framed]);
+  if (!FRAMED_HINT.test(segment)) return base;
+  return unique([
+    ...base,
+    ...tokenizerReadings(segment, platform, { framed: true }),
+  ]);
 }
 
 function leadingRedirectEnd(tokens) {
@@ -558,9 +719,12 @@ export function readKeyword(body) {
 }
 
 export function lineMoves(line, names = NO_NAMES) {
-  return splitSegments(line).some((segment) =>
-    tokenize(segment).some(
-      (token) => MOVING_WORDS.has(token) || names.has(token),
+  const ansi = line.includes(ANSI) ? [true, false] : [false];
+  return ansi.some((reading) =>
+    scanSegments(line, { ...PIECES_READING, ansi: reading }).some((segment) =>
+      tokenize(segment, process.platform, { ansi: reading }).some(
+        (token) => MOVING_WORDS.has(token) || names.has(token),
+      ),
     ),
   );
 }
@@ -623,6 +787,12 @@ function enterSubshell(tokens, open) {
   return { tokens: inside.tokens, opens, closed: inside.closed };
 }
 
+function fedFields(item, reading = {}) {
+  if (item.fed !== true && reading.fed !== true) return {};
+  const replace = [...(item.replace ?? []), ...(reading.replace ?? [])];
+  return replace.length === 0 ? { fed: true } : { fed: true, replace };
+}
+
 function subshellFields(item) {
   const opens = item.opens ?? 0;
   const closed = item.closed ?? 0;
@@ -671,20 +841,33 @@ function joinContinuations(command, { comments = false } = {}) {
   return joined;
 }
 
+const CLOBBER_MARK = /(?:&>>?|>>?&|>>?)[!|]|>>&/;
+
+function zshClobberReading(command) {
+  return command
+    .replace(/>>&[!|]?/g, "&>>")
+    .replace(/>&[!|]/g, ">&")
+    .replace(/(&>>?|>>?)[!|]/g, "$1");
+}
+
 export function joinedReadings(command) {
   const found = new Set([command, joinContinuations(command)]);
   if (command.includes("#")) {
     found.add(joinContinuations(command, { comments: true }));
   }
+  if (CLOBBER_MARK.test(command)) {
+    for (const text of [...found]) found.add(zshClobberReading(text));
+  }
   return [...found];
 }
 
-function unwrapFrom(start, resolveDir, keywords, names) {
+function unwrapFrom(start, { resolveDir, keywords, names, tick }) {
   const table = wrapperTable(keywords);
   const done = [];
   const pending = [start];
   let expanded = 0;
   while (pending.length > 0) {
+    tick();
     const current = pending.pop();
     const assigned = skipAssignments(current.tokens);
     const body = keywords ? splitKeywordParen(assigned) : assigned;
@@ -723,6 +906,7 @@ function unwrapFrom(start, resolveDir, keywords, names) {
         moves: current.moves,
         asks: stackable ? [...current.asks, TOO_MANY_WRAPPERS] : current.asks,
         ...subshellFields(current),
+        ...fedFields(current),
       });
       continue;
     }
@@ -738,6 +922,7 @@ function unwrapFrom(start, resolveDir, keywords, names) {
           moves: current.moves,
           asks: [...current.asks, TOO_MANY_WRAPPERS],
           ...subshellFields(current),
+          ...fedFields(current),
         });
         continue;
       }
@@ -768,17 +953,37 @@ function unwrapFrom(start, resolveDir, keywords, names) {
         forks: values > 0 ? 0 : current.forks,
         steps: current.steps + 1,
         ...subshellFields(current),
+        ...fedFields(current, reading),
       });
     }
   }
   return done;
 }
 
+function redirectFreeReadings(first, options) {
+  const { keywords } = options;
+  const bare = withoutRedirects(first.tokens);
+  const wraps = (word) =>
+    isWrapper(programName(word.replace(/^\(+/, "")), wrapperTable(keywords));
+  if (bare.length === first.tokens.length || !bare.some(wraps)) return [];
+  const words = skipAssignments(bare).length;
+  const start = { ...first, tokens: bare };
+  return unwrapFrom(start, options).filter(
+    ({ tokens }) => tokens.length < words && !MOVING_WORDS.has(tokens[0]),
+  );
+}
+
 export function stripReadings(
   tokens,
   cwd,
   resolveDir = plainResolve,
-  { floor = false, keywords = true, names = NO_NAMES, open = 0 } = {},
+  {
+    floor = false,
+    keywords = true,
+    names = NO_NAMES,
+    open = 0,
+    tick = () => {},
+  } = {},
 ) {
   const base = {
     ...stripPrefixes(tokens, cwd),
@@ -808,13 +1013,16 @@ export function stripReadings(
     }
   }
   const known = new Set([JSON.stringify(base)]);
-  for (const begin of starts) {
-    for (const reading of unwrapFrom(begin, resolveDir, keywords, names)) {
-      const key = JSON.stringify(reading);
-      if (!known.has(key)) {
-        known.add(key);
-        readings.push({ ...reading, floor: false });
-      }
+  const options = { resolveDir, keywords, names, tick };
+  const unwrapped = [
+    ...starts.flatMap((begin) => unwrapFrom(begin, options)),
+    ...redirectFreeReadings(first, options),
+  ];
+  for (const reading of unwrapped) {
+    const key = JSON.stringify(reading);
+    if (!known.has(key)) {
+      known.add(key);
+      readings.push({ ...reading, floor: false });
     }
   }
   return readings;
@@ -824,8 +1032,22 @@ function ddOutputs(tokens) {
   if (tokens.length === 0 || programName(tokens[0]) !== "dd") return [];
   return tokens
     .slice(1)
-    .filter((token) => token.startsWith("of="))
-    .map((token) => token.slice(3));
+    .map(ddOutput)
+    .filter((target) => target !== null);
+}
+
+export function withoutRedirects(tokens) {
+  const kept = [];
+  for (let at = 0; at < tokens.length; at += 1) {
+    const token = tokens[at];
+    const operator = REDIRECT_OPERATOR.exec(token);
+    if (operator === null) {
+      kept.push(token);
+    } else if (operator[0].length === token.length) {
+      at += 1;
+    }
+  }
+  return kept;
 }
 
 export function redirectTargets(tokens) {

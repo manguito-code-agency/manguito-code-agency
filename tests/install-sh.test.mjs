@@ -2,7 +2,7 @@ import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { packageVersion, repoRoot } from "./helpers/mca-fixture.mjs";
 import { posixOnly } from "./helpers/platform.mjs";
 import { makeSandbox } from "./helpers/installer-fixture.mjs";
@@ -26,6 +26,8 @@ beforeEach(() => {
 
 afterEach(() => box.cleanup());
 
+const noNetwork = new URL("./helpers/no-network.mjs", import.meta.url).href;
+
 function install(args, { cwd = ws, path = process.env.PATH, env = {} } = {}) {
   return spawnSync("/bin/sh", [script, ...args], {
     cwd,
@@ -37,6 +39,7 @@ function install(args, { cwd = ws, path = process.env.PATH, env = {} } = {}) {
       npm_config_offline: "true",
       MCA_ENGINE_HOME: engine,
       MCA_INSTALL_SPEC: repoRoot,
+      NODE_OPTIONS: `--import=${noNetwork}`,
       ...env,
     },
   });
@@ -334,6 +337,39 @@ test(
     assert.equal(run.status, 0, run.stderr);
   },
 );
+
+const PLUGIN_FLAGS = [
+  "--plugins",
+  "alpha,beta",
+  "--plugin-config",
+  "alpha.topic=a b",
+  "--no-plugins",
+];
+
+for (const [name, lead, command] of [
+  ["init", [], "init"],
+  ["update", ["update"], "update"],
+]) {
+  test(
+    `install.sh passes the plugin flags to mca ${name} unchanged`,
+    posixOnly("install.sh runs under /bin/sh"),
+    () => {
+      const bin = box.mkdir("fake-npx");
+      chmodSync(
+        box.write("fake-npx/npx", '#!/bin/sh\nprintf "%s\\n" "$@"\n'),
+        0o755,
+      );
+      const run = install([...lead, ...PLUGIN_FLAGS], {
+        path: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.deepEqual(run.stdout.trimEnd().split("\n").slice(2), [
+        command,
+        ...PLUGIN_FLAGS,
+      ]);
+    },
+  );
+}
 
 for (const doc of ["README.md", "INSTALL.md"]) {
   test(`${doc} pipes update through curl only with --yes`, () => {

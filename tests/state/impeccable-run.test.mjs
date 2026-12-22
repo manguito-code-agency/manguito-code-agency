@@ -43,6 +43,9 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+const record = (value) =>
+  writeConsent(space, value, "impeccable", { engineDirs: [engine] });
+
 function plantLauncher(body, { record = body } = {}) {
   mkdirSync(join(launcher, ".."), { recursive: true });
   writeFileSync(launcher, `#!/bin/sh\n${body}`);
@@ -79,7 +82,7 @@ describe("refusals", posixOnly("the fake launcher is a shell script"), () => {
   for (const [name, answer] of consents) {
     test(`consent ${name} stops before the launcher runs`, async () => {
       plantLauncher('echo ran > "$PWD/ran"\n');
-      if (answer !== null) writeConsent(space, answer);
+      if (answer !== null) record(answer);
       const result = await run(["context"]);
       assert.equal(result.code, 1);
       assert.match(result.err, /Blocked: .*\b(missing|refused)\b/);
@@ -94,7 +97,7 @@ describe("refusals", posixOnly("the fake launcher is a shell script"), () => {
   for (const [name, verb] of verbs) {
     test(`${name} prints usage and exits 2`, async () => {
       plantLauncher("echo hi\n");
-      writeConsent(space, "allowed");
+      record("allowed");
       const result = await run(verb === undefined ? [] : [verb]);
       assert.equal(result.code, 2);
       assert.match(
@@ -106,7 +109,7 @@ describe("refusals", posixOnly("the fake launcher is a shell script"), () => {
 
   test("changed launcher bytes are refused", async () => {
     plantLauncher("echo changed\n", { record: "echo original\n" });
-    writeConsent(space, "allowed");
+    record("allowed");
     const result = await run(["detect"]);
     assert.equal(result.code, 1);
     assert.match(result.err, /does not match the copy the kit installed/);
@@ -115,7 +118,7 @@ describe("refusals", posixOnly("the fake launcher is a shell script"), () => {
   test("a missing launcher is refused", async () => {
     plantLauncher("echo hi\n");
     rmSync(launcher);
-    writeConsent(space, "allowed");
+    record("allowed");
     const result = await run(["detect"]);
     assert.equal(result.code, 1);
     assert.match(result.err, /missing or a link/);
@@ -127,7 +130,7 @@ describe("refusals", posixOnly("the fake launcher is a shell script"), () => {
     writeFileSync(real, `#!/bin/sh\necho hi\n`);
     rmSync(launcher);
     symlinkSync(real, launcher);
-    writeConsent(space, "allowed");
+    record("allowed");
     const result = await run(["detect"]);
     assert.equal(result.code, 1);
     assert.match(result.err, /missing or a link/);
@@ -135,10 +138,10 @@ describe("refusals", posixOnly("the fake launcher is a shell script"), () => {
 
   test("a lock the kit did not seal is refused", async () => {
     plantLauncher("echo hi\n");
-    writeConsent(space, "allowed");
     writeFileSync(join(engine, "lock.key"), Buffer.alloc(32, 9), {
       mode: 0o600,
     });
+    record("allowed");
     const result = await run(["detect"]);
     assert.equal(result.code, 1);
     assert.match(result.err, /not written by the kit/);
@@ -154,7 +157,7 @@ describe("running", posixOnly("the fake launcher is a shell script"), () => {
   for (const [name, argv, body, expected, exit] of passed) {
     test(`${name} is passed through`, async () => {
       plantLauncher(body);
-      writeConsent(space, "allowed");
+      record("allowed");
       const result = await run(argv);
       assert.equal(result.out, expected);
       assert.equal(result.code, exit);
@@ -163,7 +166,7 @@ describe("running", posixOnly("the fake launcher is a shell script"), () => {
 
   test("the child env drops IMPECCABLE_* and sets the two no-tracking variables", async () => {
     plantLauncher(SCRIPT_ENV);
-    writeConsent(space, "allowed");
+    record("allowed");
     const env = {
       MCA_ENGINE_HOME: engine,
       PATH: process.env.PATH,
@@ -188,7 +191,7 @@ describe("running", posixOnly("the fake launcher is a shell script"), () => {
   for (const [name, body] of leaks) {
     test(`output with ${name} exits ${EXIT_BLOCKED} with Blocked`, async () => {
       plantLauncher(body);
-      writeConsent(space, "allowed");
+      record("allowed");
       const result = await run(["context"]);
       assert.equal(result.code, EXIT_BLOCKED);
       assert.match(result.err, /^Blocked: /);
@@ -198,7 +201,7 @@ describe("running", posixOnly("the fake launcher is a shell script"), () => {
 
   test("a launcher that outlives the timeout is killed", async () => {
     plantLauncher("sleep 30\n");
-    writeConsent(space, "allowed");
+    record("allowed");
     const result = await run(["context"], { timeoutMs: 300 });
     assert.equal(result.code, 1);
     assert.match(result.err, /Blocked: impeccable context failed/);

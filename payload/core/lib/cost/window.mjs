@@ -1,5 +1,5 @@
 const HOUR_MS = 3600 * 1000;
-const BLOCK_MS = 5 * HOUR_MS;
+export const BLOCK_MS = 5 * HOUR_MS;
 const WEEK_MS = 7 * 24 * HOUR_MS;
 
 export const WEEK_WINDOW_MS = WEEK_MS;
@@ -36,15 +36,22 @@ function share(mine, all) {
   return Math.min(1, mine / all);
 }
 
-export function computeShare({ chat, others, now }) {
+export function computeShare({ chat, others, now, account = {} }) {
   const priced = (items) => items.filter((item) => item.cost !== null);
   const mine = priced(chat);
   const everyone = [...mine, ...priced(others)];
   const stamps = everyone
     .filter((item) => item.ts !== null)
     .map((item) => item.ts);
-  const start = currentBlockStart(stamps, now);
-  const weekFrom = now - WEEK_MS;
+  const startOf = (window, spanMs) => window.resets_at * 1000 - spanMs;
+  const start =
+    account.five_hour === undefined
+      ? currentBlockStart(stamps, now)
+      : startOf(account.five_hour, BLOCK_MS);
+  const weekFrom =
+    account.seven_day === undefined
+      ? now - WEEK_MS
+      : startOf(account.seven_day, WEEK_MS);
   return {
     windowStart: start,
     windowEnd: start === null ? null : start + BLOCK_MS,

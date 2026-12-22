@@ -1,0 +1,23 @@
+[
+  {
+    "full_name": "someone-else/mca-plugin-lookalike",
+    "description": "Not in the organization",
+    "topics": ["mca-plugin"],
+    "archived": false,
+    "license": null
+  },
+  {
+    "full_name": "manguito-code-agency/mca-plugin-untagged",
+    "description": "No release",
+    "topics": ["mca-plugin"],
+    "archived": false,
+    "license": { "spdx_id": "NOASSERTION" }
+  },
+  {
+    "full_name": "manguito-code-agency/mca-plugin-broken",
+    "description": "Bad manifest",
+    "topics": ["mca-plugin"],
+    "archived": false,
+    "license": null
+  }
+]

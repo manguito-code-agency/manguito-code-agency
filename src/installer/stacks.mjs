@@ -320,11 +320,12 @@ function remoteHost(url) {
   return authority;
 }
 
-export function hasGithubRemote(repoDir) {
+export function remoteHosts(repoDir) {
   const path = gitConfigPath(repoDir);
-  if (path === null) return false;
+  if (path === null) return [];
   const text = readSmallText(path);
-  if (text === null) return false;
+  if (text === null) return [];
+  const hosts = [];
   let inRemote = false;
   for (const raw of text.split("\n")) {
     const line = raw.trim();
@@ -336,9 +337,13 @@ export function hasGithubRemote(repoDir) {
     const eq = line.indexOf("=");
     if (eq === -1) continue;
     if (line.slice(0, eq).trim().toLowerCase() !== "url") continue;
-    if (remoteHost(line.slice(eq + 1)) === "github.com") return true;
+    hosts.push(remoteHost(line.slice(eq + 1)));
   }
-  return false;
+  return hosts;
+}
+
+export function hasGithubRemote(repoDir) {
+  return remoteHosts(repoDir).includes("github.com");
 }
 
 export function detectRepoStacks(repoDir, catalog) {

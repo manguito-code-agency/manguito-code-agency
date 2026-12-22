@@ -4,10 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import {
-  clearConsent,
-  writeConsent,
-} from "../../payload/core/lib/state/program-consent.mjs";
+import { clearConsent } from "../../payload/core/lib/state/program-consent.mjs";
 import { openSession, writeLock } from "../../src/installer/apply.mjs";
 import {
   createGitFetcher,
@@ -30,6 +27,7 @@ import {
   makeWorld,
   repoRoot,
   writeWebRepo,
+  recordAnswer,
 } from "../helpers/mca-fixture.mjs";
 import { skillTree } from "../helpers/skill-tree.mjs";
 
@@ -75,7 +73,7 @@ const lockOf = () =>
 async function installTaste(answer) {
   writeWebRepo(world.box);
   await world.mca(["init", "--yes", "--no-third-party"]);
-  if (answer !== null) writeConsent(world.ws, answer, TASTE.name);
+  if (answer !== null) recordAnswer(world, answer, TASTE.name);
   return world.mca(["update", "--yes"], { fetcher: fetcher() });
 }
 
@@ -179,7 +177,7 @@ describe("allowed", () => {
 
   test("allow after a withheld install restores the hook and the scripts", async () => {
     await installTaste(null);
-    writeConsent(world.ws, "allowed", TASTE.name);
+    recordAnswer(world, "allowed", TASTE.name);
     const result = await world.mca(["update", "--yes"], { fetcher: fetcher() });
     assert.equal(result.code, 0, result.err);
     assert.equal(world.read(SKILL), original());
@@ -189,7 +187,7 @@ describe("allowed", () => {
   });
 
   for (const [label, change] of [
-    ["refuse", () => writeConsent(world.ws, "refused", TASTE.name)],
+    ["refuse", () => recordAnswer(world, "refused", TASTE.name)],
     ["clear", () => clearConsent(world.ws, TASTE.name)],
   ]) {
     test(`${label} then update strips the hook and removes the scripts`, async () => {
@@ -210,7 +208,7 @@ describe("allowed", () => {
   test("refuse moves an edited SKILL.md aside and writes the stripped text", async () => {
     await installTaste("allowed");
     writeFileSync(join(world.ws, SKILL), `${original()}my note\n`);
-    writeConsent(world.ws, "refused", TASTE.name);
+    recordAnswer(world, "refused", TASTE.name);
     const result = await world.mca(["update", "--yes"], { fetcher: fetcher() });
     assert.equal(result.code, 0, result.err);
     assert.match(result.out, /SKILL\.md moved to \.agents\/\.removed\//);
@@ -230,7 +228,7 @@ describe("allowed", () => {
     await installTaste(null);
     const edited = `${world.read(SKILL)}my note\n`;
     writeFileSync(join(world.ws, SKILL), edited);
-    writeConsent(world.ws, "allowed", TASTE.name);
+    recordAnswer(world, "allowed", TASTE.name);
     const result = await world.mca(["update", "--yes"], { fetcher: fetcher() });
     assert.equal(result.code, 0, result.err);
     assert.match(result.out, /SKILL\.md.*edited locally/);
@@ -701,7 +699,7 @@ describe("a SKILL.md the kit cannot check", () => {
   test("allowing the program installs the same file", async () => {
     writeWebRepo(world.box);
     await world.mca(["init", "--yes", "--no-third-party"]);
-    writeConsent(world.ws, "allowed", TASTE.name);
+    recordAnswer(world, "allowed", TASTE.name);
     await world.mca(["update", "--yes"], {
       fetcher: fetcherWith(unreadable, TASTE.commit),
     });

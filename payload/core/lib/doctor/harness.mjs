@@ -21,6 +21,7 @@ import {
   checkGuardTimeout,
   detectClaudeVersion,
 } from "./claude-version.mjs";
+import { installedPlugins } from "./plugin-output.mjs";
 
 const ANTIGRAVITY_HOOKS_REL = ".agents/hooks.json";
 const OVERLAY_ROLES_REL = ".agents/overlay/roles";
@@ -96,7 +97,31 @@ function checkAutoMemory(add, settings, kit) {
   }
 }
 
-function checkConnectors(add, { ws, kit }, settings) {
+function pluginServers(ctx, mcp) {
+  const plugins = installedPlugins(ctx);
+  if (plugins === null) return [];
+  const names = [
+    ...plugins.connectors
+      .filter((item) => item.harnesses?.includes("claude"))
+      .map((item) => item.name),
+    ...plugins.held.flatMap((plugin) => plugin.connectors),
+  ];
+  return [...new Set(names)].filter((name) =>
+    Object.hasOwn(mcp?.mcpServers ?? {}, name),
+  );
+}
+
+function connectorSummary(enabled, fromPlugins) {
+  const own = enabled.length === 0 ? [] : [`enabled: ${enabled.join(", ")}`];
+  if (fromPlugins.length === 0) return own[0] ?? "none enabled";
+  return [
+    own[0] ?? "none enabled in kit.json",
+    `${fromPlugins.length} from plugins: ${fromPlugins.join(", ")}`,
+  ].join("; ");
+}
+
+function checkConnectors(add, ctx, settings) {
+  const { ws, kit } = ctx;
   const connectors = readConnectors(kit);
   const enabled = enabledNames(connectors);
   const mcp = readJsonObject(join(ws, mcpRel));
@@ -126,11 +151,7 @@ function checkConnectors(add, { ws, kit }, settings) {
       `disabled but listed in enabledMcpjsonServers: ${leaked.join(", ")}; run mca connectors off`,
     );
   } else {
-    add(
-      "connectors",
-      "ok",
-      enabled.length === 0 ? "none enabled" : `enabled: ${enabled.join(", ")}`,
-    );
+    add("connectors", "ok", connectorSummary(enabled, pluginServers(ctx, mcp)));
   }
 }
 

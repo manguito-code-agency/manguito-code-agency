@@ -52,8 +52,7 @@ function recordedHash(lock) {
   return typeof hash === "string" ? hash : null;
 }
 
-function launcherProblem(workspace, env, home) {
-  const engineDirs = trustedEngineDirs({ env, homedir: home, coreDir });
+function launcherProblem(workspace, engineDirs) {
   const verified = readVerifiedLock(workspace, engineDirs);
   if (verified.state !== "verified") {
     return "the install record is missing or was not written by the kit on this machine; run `mca init`.";
@@ -133,14 +132,19 @@ export async function runImpeccableCommand(argv, deps = {}) {
     return 2;
   }
   const workspace = resolveWorkspace({ workspace: deps.workspace, cwd });
-  const consent = consentState(workspace);
+  const engineDirs = trustedEngineDirs({
+    env,
+    homedir: deps.homedir ?? homedir(),
+    coreDir,
+  });
+  const consent = consentState(workspace, SKILL_NAME, { engineDirs });
   if (consent !== "allowed") {
     writeErr(
       `Blocked: impeccable's program is ${consent} for this workspace. Ask the owner to run \`node .agents/core/bin/mca.mjs consent impeccable allow\` in their own terminal.\n`,
     );
     return 1;
   }
-  const problem = launcherProblem(workspace, env, deps.homedir ?? homedir());
+  const problem = launcherProblem(workspace, engineDirs);
   if (problem !== null) {
     writeErr(`Blocked: ${problem}\n`);
     return 1;

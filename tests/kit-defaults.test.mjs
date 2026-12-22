@@ -30,6 +30,7 @@ const valueCases = [
   ["stale chat idle", kit.gates.staleChat.idleMinutes, 60],
   ["stale chat tokens", kit.gates.staleChat.minTokens, 150000],
   ["owner ask gate on", kit.gates.ownerAsk, { enabled: true }],
+  ["helper gate on", kit.gates.helpers, { enabled: true }],
   [
     "no own ask phrases",
     kit.rules.git.askPhrases,
@@ -57,6 +58,13 @@ const valueCases = [
   ["third-party auto install", kit.skills.thirdParty.autoInstall, true],
   ["no workspace third-party entries", kit.skills.thirdParty.entries, []],
   ["connector names", kit.connectors.map((c) => c.name), ["chrome-devtools"]],
+  [
+    "plugin registry",
+    kit.plugins.registry,
+    { org: "manguito-code-agency", topic: "mca-plugin" },
+  ],
+  ["no declined plugins", kit.plugins.declined, []],
+  ["plugin keys", Object.keys(kit.plugins), ["registry", "declined"]],
   ["connectors disabled", kit.connectors.map((c) => c.enabled), [false]],
   [
     "state folders",

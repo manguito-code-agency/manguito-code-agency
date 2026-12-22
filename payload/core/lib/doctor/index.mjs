@@ -1,7 +1,18 @@
 import { checkAntigravity, checkClaude } from "./harness.mjs";
-import { checkGenerated, checkLinks, checkMarkdown } from "./files.mjs";
+import {
+  checkGenerated,
+  checkLinks,
+  checkMarkdown,
+  checkPathRules,
+} from "./files.mjs";
 import { checkMemory } from "./memory.mjs";
+import { checkPlugins } from "./plugins.mjs";
+import { checkPluginRequires } from "./plugin-requires.mjs";
+import { checkHelperMap, checkKitSkills } from "./kit-owned.mjs";
+import { checkLanes } from "./lanes.mjs";
+import { oneLine } from "./message.mjs";
 import { checkRenamed } from "./renamed.mjs";
+import { checkReportPdf } from "./report-pdf.mjs";
 
 export function checkWorkspaceVersion(add, { lockVersion, currentVersion }) {
   if (currentVersion === null) return;
@@ -16,20 +27,28 @@ export function checkWorkspaceVersion(add, { lockVersion, currentVersion }) {
   }
 }
 
-export function runWorkspaceChecks(ctx) {
+export async function runWorkspaceChecks(ctx) {
   const checks = [];
-  const add = (id, status, message) => checks.push({ id, status, message });
+  const add = (id, status, message) =>
+    checks.push({ id, status, message: oneLine(message) });
   checkWorkspaceVersion(add, {
     lockVersion: ctx.lock.engineVersion,
     currentVersion: ctx.currentVersion ?? null,
   });
   checkLinks(add, ctx);
   checkGenerated(add, ctx);
+  checkPathRules(add, ctx);
+  checkPlugins(add, ctx);
+  await checkPluginRequires(add, ctx);
+  checkKitSkills(add, ctx);
+  checkHelperMap(add, ctx);
   checkMarkdown(add, ctx);
   checkClaude(add, ctx);
   checkAntigravity(add, ctx);
   checkMemory(add, ctx);
   checkRenamed(add, ctx);
+  checkLanes(add, ctx);
+  checkReportPdf(add, ctx);
   return checks;
 }
 

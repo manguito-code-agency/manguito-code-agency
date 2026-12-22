@@ -133,7 +133,13 @@ function parentsBlock(root, dotted) {
   return false;
 }
 
-export function mergeOwnedItems(current, path, desired, previous = {}) {
+export function mergeOwnedItems(
+  current,
+  path,
+  desired,
+  previous = {},
+  { insist = false } = {},
+) {
   const value = clone(current);
   const found = getPath(value, path);
   const untouchable =
@@ -149,13 +155,15 @@ export function mergeOwnedItems(current, path, desired, previous = {}) {
   const list = found.found ? found.value : [];
   const wanted = [...new Set(stringList(desired))];
   const recorded = [...new Set(stringList(previous.items?.[path]))];
-  const declined = [...new Set(stringList(previous.declined?.[path]))];
+  const declined = insist
+    ? []
+    : [...new Set(stringList(previous.declined?.[path]))];
   const owned = [];
   const removed = [];
   for (const item of recorded) {
     const at = list.lastIndexOf(item);
     if (at === -1) {
-      if (wanted.includes(item) && !declined.includes(item)) {
+      if (!insist && wanted.includes(item) && !declined.includes(item)) {
         declined.push(item);
       }
     } else if (wanted.includes(item)) {
@@ -185,14 +193,23 @@ export function isEmptyObject(value) {
   return isObject(value) && Object.keys(value).length === 0;
 }
 
+const CHAINING = /[;&|<>`$()\r\n]/;
+
+function runsOnlyKit(command, shellForm) {
+  if (command === shellForm) return true;
+  if (!command.startsWith(`${shellForm} `)) return false;
+  return !CHAINING.test(command.slice(shellForm.length));
+}
+
 function isMarkedCommand(hook, marker) {
   const { command, args } = hook ?? {};
   if (command === "node" && Array.isArray(args)) {
-    return args[0] === marker.script && args[1] === "hook";
+    return args[0] === marker.script && args[1] === (marker.verb ?? "hook");
   }
   return (
     typeof command === "string" &&
-    (command === marker.shellForm || command.startsWith(`${marker.shellForm} `))
+    marker.shellForm !== undefined &&
+    runsOnlyKit(command, marker.shellForm)
   );
 }
 

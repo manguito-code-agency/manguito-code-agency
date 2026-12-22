@@ -27,5 +27,5 @@ Next: nothing
 ## Rules
 
 - The numbers are an API-equivalent estimate from list prices, not a bill; a `?` means the model is not in the price table and only tokens are known.
-- The `This chat:` line is this chat's share of the usage found in local transcripts; Claude Code does not expose your account's limit percentage to scripts, so the limit itself needs `/usage`.
+- With fresh figures saved by `mca.mjs statusline`, the `This chat:` line is an estimate of this chat's part of the account limits: its share of the usage found in local transcripts × the account's used %. Without them it is only the local share, and the limit itself needs `/usage`.
 - Never read or open a transcript yourself; the command is the only reader.

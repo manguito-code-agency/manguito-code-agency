@@ -28,7 +28,12 @@ const tools = {
   AskUserQuestion: "ask",
 };
 
-export const matcherExtras = { "pre-tool": ["mcp__.*"] };
+export const matcherExtras = {
+  "pre-tool": ["^Agent$", "^Task$", "mcp__.*"],
+};
+
+const CUT_OFF_HELPER = /"agent_id"/;
+const CUT_OFF_TOOL = /"tool_name"\s*:\s*"([A-Za-z0-9_-]+)"/g;
 
 const MCP_PATH_KEY = /path|file|dir|dest|target|source|src|uri/i;
 const MCP_CONTENT_KEYS = ["content", "text", "contents", "new_string"];
@@ -156,9 +161,24 @@ function questionText(input) {
   return firstText(first, ["header", "question"]);
 }
 
+function namesOnlyOtherTools(stdin) {
+  const names = Array.from(stdin.matchAll(CUT_OFF_TOOL), ([, name]) => name);
+  return names.length > 0 && names.every((name) => tools[name] !== "agents");
+}
+
+function unreadableHelperStart(stdin) {
+  if (!CUT_OFF_HELPER.test(stdin) || namesOnlyOtherTools(stdin)) return null;
+  return {
+    ...blankEvent(id),
+    tool: "agents",
+    fromSubagent: true,
+    unreadable: true,
+  };
+}
+
 export function normalize(stdin, env = process.env) {
   const payload = parseObject(stdin);
-  if (!payload) return null;
+  if (!payload) return unreadableHelperStart(stdin);
   const input = payload.tool_input ?? {};
   const name = text(payload.tool_name);
   const event = blankEvent(id);
@@ -179,6 +199,9 @@ export function normalize(stdin, env = process.env) {
   event.lastMessage = text(payload.last_assistant_message);
   event.continuation = payload.stop_hook_active === true;
   event.subagent = Boolean(payload.agent_id);
+  event.fromSubagent = payload.agent_id !== undefined;
+  event.agentType = text(payload.agent_type);
+  event.helperType = text(input.subagent_type);
   event.turnStart = event.event === "prompt";
   return event;
 }
