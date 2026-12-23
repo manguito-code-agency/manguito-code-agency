@@ -7,10 +7,10 @@
 
 **An agent team for Claude Code and Antigravity: roles, a plan-first workflow, a shell guard and shared memory for a folder of repos.**
 
-[![Release](https://img.shields.io/github/v/release/ManguitoDeveloper/manguito-code-agency)](https://github.com/ManguitoDeveloper/manguito-code-agency/releases)
-[![Licence](https://img.shields.io/github/license/ManguitoDeveloper/manguito-code-agency)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/manguito-code-agency/manguito-code-agency)](https://github.com/manguito-code-agency/manguito-code-agency/releases)
+[![Licence](https://img.shields.io/github/license/manguito-code-agency/manguito-code-agency)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)](https://nodejs.org)
-[![CI](https://img.shields.io/github/actions/workflow/status/ManguitoDeveloper/manguito-code-agency/ci.yml?branch=main)](https://github.com/ManguitoDeveloper/manguito-code-agency/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/manguito-code-agency/manguito-code-agency/ci.yml?branch=main)](https://github.com/manguito-code-agency/manguito-code-agency/actions/workflows/ci.yml)
 
 </div>
 
@@ -97,7 +97,7 @@ Open a session from the workspace folder. All lines use release `v0.2.4`.
 1. Run the installer in that folder. It shows the plan and asks before it applies anything. Add `--dry-run` to see the plan without writing anything.
 
    ```sh
-   npx -y github:ManguitoDeveloper/manguito-code-agency#v0.2.4 init
+   npx -y github:manguito-code-agency/manguito-code-agency#v0.2.4 init
    ```
 
 2. Check the install. `mca` is not on your PATH after the install: `init` ends by printing the exact command that runs the kit CLI (`node <engine>/current/bin/mca.mjs <command>`); the npx line above with the command added works too. Run it with `status` (workspace, engine, version, harnesses, links) and `doctor` (one line per health check).
@@ -108,13 +108,13 @@ Open a session from the workspace folder. All lines use release `v0.2.4`.
 Other ways to install. Paste this into an agent: it checks the folder, shows the plan, and asks before it applies anything.
 
 ```
-Read https://raw.githubusercontent.com/ManguitoDeveloper/manguito-code-agency/v0.2.4/INSTALL.md and follow it to set up this workspace.
+Read https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.2.4/INSTALL.md and follow it to set up this workspace.
 ```
 
 Or use `install.sh`: it checks Node 22+, refuses to run inside a git work tree, then runs the npx command above. Flags pass through: `... | sh -s -- --dry-run`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ManguitoDeveloper/manguito-code-agency/v0.2.4/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.2.4/install.sh | sh
 ```
 
 See [INSTALL.md](INSTALL.md) for the full guide.
@@ -124,7 +124,7 @@ See [INSTALL.md](INSTALL.md) for the full guide.
 Update:
 
 ```sh
-npx -y github:ManguitoDeveloper/manguito-code-agency#v0.2.4 update
+npx -y github:manguito-code-agency/manguito-code-agency#v0.2.4 update
 ```
 
 `mca update` is one command: it moves the engine to this release, re-syncs the workspaces that point at it, then checks the third-party skills of the current workspace and offers any new default skill and any new skill that fits a stack found in your repos (for example the design skills for a web or app repo). Each install asks first and shows the source and license. Flags: `--all` (the skills of every registered workspace, not only this one; plugins are still checked and offered in the current workspace only), `--yes` (accept every question, and install recommended [plugins](#plugins) of the official organization; leave it out when you want to be asked). Outside a terminal every question is answered no and the command says so; rerun with `--yes` to accept. In a terminal that can read single keys, skill updates and new skill offers are one checkbox list (see [Skill list](#skill-list)). In any other terminal, a skill update or a new skill offer is asked as `[y/N/a]`: answer `a` (or `all`) to accept the rest of that kind for the run, `--all` workspaces included; the remaining ones print `<question> yes (all)`. An `a` on a skill update covers only skill updates, and an `a` on a new skill offer covers only new skill offers. An offer for a pin that comes from a sealed `kit.json` never takes `a`. Every other question (pins, permissions, the plan, an engine switch, a key rotation, uninstall) stays `[y/N]` and is asked one by one. `--yes` shows no list, and `--yes` and the non-interactive answer are unchanged. Permissions are asked here too, once, while unanswered (see [Permissions](#permissions)). With the curl path: `curl -fsSL .../install.sh | sh -s -- update --yes`, because stdin is the pipe and the command cannot ask; without `--yes` it installs no skill. The rest is under [Update behaviour](#update-behaviour).
@@ -138,14 +138,14 @@ npx -y github:ManguitoDeveloper/manguito-code-agency#v0.2.4 update
 Uninstall:
 
 ```sh
-npx -y github:ManguitoDeveloper/manguito-code-agency#v0.2.4 uninstall
+npx -y github:manguito-code-agency/manguito-code-agency#v0.2.4 uninstall
 ```
 
 It removes links, generated agents, the kit's blocks and keys, the allow rules it added, and `permissions.defaults` in `kit.json` when the kit wrote it (a value you set by hand stays), and restores what it replaced. Edited files, `kit.json`, `overlay/`, `state/` and `memory/` stay. `--purge` removes `state/` and `memory/` too. `--remove-engine` removes the shared engine. The diagram-design style choice (the `.diagram-design` marker in the workspace and the profiles under `~/.diagram-design/`) stays: it is the skill's own file, not the kit's.
 
 ## Plugins
 
-A plugin is a separate repository that adds roles, rules, skills, connectors or hooks to a workspace. The official ones live in the `manguito-code-agency` organization on GitHub. While it has no plugins, or does not exist yet, `mca init` and `mca update` say so in one line and carry on.
+A plugin is a separate repository that adds roles, rules, skills, connectors or hooks to a workspace. The official ones live in the `manguito-code-agency` organization on GitHub. While it has no plugins, `mca init` and `mca update` say so in one line and carry on.
 
 - `mca plugins`: one checkbox list of installed and available plugins. Tick to add, untick to remove.
 - `mca init` and `mca update` offer the ones that are not installed, pre-ticking those recommended for your workspace. `--plugins <a,b>` installs exactly those, `--no-plugins` skips the search.
@@ -346,7 +346,7 @@ To change a role or a rule for one workspace, put a file in `.agents/overlay/rol
 
 ### Permissions
 
-Claude Code asks before it runs most shell commands. The kit can add a short list of read and check commands to `permissions.allow` in `.claude/settings.json`, so the agent runs them without asking. The kit asks once: at `init`, or at the next `mca update` while the answer is missing. The answer is stored as `permissions.defaults` in `kit.json`: `on`, `off`, or absent when not answered yet. The question is `[y/N]`.
+Claude Code asks before it runs most shell commands. The kit can add a short list of read and check commands, and the tools that search and open web pages, to `permissions.allow` in `.claude/settings.json`, so the agent uses them without asking. An open web address can carry text out: see the `WebFetch` line in [SECURITY.md](SECURITY.md). The kit asks once: at `init`, or at the next `mca update` while the answer is missing. The answer is stored as `permissions.defaults` in `kit.json`: `on`, `off`, or absent when not answered yet. The question is `[y/N]`.
 
 - `mca init --permissions on|off` (or `--no-permissions`) answers it. `--permissions on` needs a terminal: outside one it exits 2 with `run it in your own terminal` and writes nothing. In a terminal, `--yes` with no stored answer is `on`. Outside a terminal, with or without `--yes`, it stays unanswered, the kit adds nothing and a note says `run mca permissions on in your own terminal`; `--permissions off` works anywhere. A `permissions.defaults: on` that came with the folder follows the same rule: with no terminal `init` removes it from `kit.json` (the answer stays unset) and prints the note; `--trust-kit-json` still trusts the rest of the folder.
 - `mca permissions on|off` changes it later (`on` needs a terminal: outside one it exits 2 with `run mca permissions on in your own terminal`); `mca permissions show` lists what the kit added.
@@ -355,14 +355,14 @@ Claude Code asks before it runs most shell commands. The kit can add a short lis
 | Group          | Added when                                                               | Rules                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | -------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `kit`          | always                                                                   | `node .agents/core/bin/mca.mjs doctor`, `... report check *`, `... git check *`, `... asked *`, `... consent impeccable`                                                                                                                                                                                                                                                                                                                              |
-| `web-search`   | always                                                                   | the `WebSearch` tool                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `web-search`   | always                                                                   | the `WebSearch` and `WebFetch` tools                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `github-read`  | a repo has a github.com remote                                           | `gh pr view\|list\|diff\|checks *`, `gh run view\|list *`, `gh issue view\|list *`, `gh repo view *`                                                                                                                                                                                                                                                                                                                                                  |
 | `gate-scripts` | a repo has a `packageManager` field or a pnpm, npm, yarn or bun lockfile | the scripts `lint`, `format:check`, `typecheck`, `type-check`, `check-types`, `test`, `test:unit`, `validate` and `knip` that the repo defines: `<pm> run <s>` and `<pm> run <s> *` for pnpm, yarn and bun; exactly `npm run <s>` and `npm test` for npm (no wildcard: npm takes `--prefix` and `--script-shell`). Only pnpm refuses a same-name bin when the script is missing; `yarn run` and `bun run` may fall back to a bin or file of that name |
 | `ecosystems`   | a repo has `pyproject.toml`, `go.mod` or `Cargo.toml`                    | exact commands only: `pytest`, `python -m pytest`, `ruff check`, `ruff format --check`, `mypy .`; `go test ./...`, `go vet ./...`; `cargo test`, `cargo check`, `cargo clippy`, `cargo fmt --check`                                                                                                                                                                                                                                                   |
 
 A script is left out when its body, or a script it calls (up to 5 deep), holds a word such as `push`, `publish`, `deploy`, `migrate`, `curl`, `docker`, `git`, `gh`, `ssh` or `sudo`, calls a runner such as `turbo`, `nx` or `concurrently`, or runs scripts in other packages. The full lists are in `payload/core/permissions.json`. Rules are per package manager: when one repo screens a script, the rule is dropped for every repo on that manager. On Windows each rule is also written as a `PowerShell(...)` rule. The kit never allows a bare `Bash`, an interpreter, `npx`, `git *` or `gh *`.
 
-Undo it with `mca permissions off` or `mca uninstall`: both remove the rules the kit added and leave yours. A rule you delete by hand is never added again; `mca permissions show` lists it. Claude Code applies project allow rules only after you accept its folder trust prompt for the workspace. Antigravity keeps its allow rules in its own settings, so the kit never writes them: `init`, `update` and `mca permissions show --antigravity` print the lines to add (`command(<prefix>)`, and `command(regex:...)` on Windows and for exact commands).
+Undo it with `mca permissions off` or `mca uninstall`: both remove the rules the kit added and leave yours. A rule you delete by hand is never added again; `mca permissions show` lists it. One exception: a rollback to a release before 0.3.0 cannot keep that record for `WebFetch`; it says so, and a later upgrade allows it again. Claude Code applies project allow rules only after you accept its folder trust prompt for the workspace. Antigravity keeps its allow rules in its own settings, so the kit never writes them: `init`, `update` and `mca permissions show --antigravity` print the lines to add (`command(<prefix>)`, and `command(regex:...)` on Windows and for exact commands).
 
 `mca doctor` reports `permissions` (on with the rule count and groups, off, not answered, a script that is now screened, a rule not in `settings.json` yet, or a Claude Code older than 2.1.295 while rules are on) and `guard-timeout`.
 
@@ -495,7 +495,7 @@ In a terminal, `init`, `upgrade`, `update` and `skills` print numbered steps (`[
 - When the workspace `update` runs in did not sync, it says why: not registered with this engine, not a kit workspace, or the sync's own reason; the fix is `mca init` there.
 - `mca upgrade` is the offline form: it never fetches skills, and it prints `New default skill <name>; run mca update there` (or `New skill for your stack <name>; ...`) when a workspace lacks one.
 - `upgrade` and `update` print a "What's new" note per workspace for each release between its recorded version and the new one (the rows are in `src/installer/whats-new.mjs`); a workspace already on the release, a rollback and a fresh `init` print none.
-- `mca upgrade --rollback` goes back one version; `update` has no rollback.
+- `mca upgrade --rollback` goes back one version; `update` has no rollback. Run it with the newer release's command, never with the older tag's.
 
 ## Develop and test
 

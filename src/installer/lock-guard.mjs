@@ -217,7 +217,7 @@ function hasControlCharacter(text) {
 function isOwnableRule(rule) {
   if (typeof rule !== "string" || rule === "") return false;
   if (rule.length > MAX_RULE_LENGTH || hasControlCharacter(rule)) return false;
-  if (rule === "WebSearch") return true;
+  if (rule === "WebSearch" || rule === "WebFetch") return true;
   return (
     rule.endsWith(")") &&
     RULE_WRAPPERS.some(

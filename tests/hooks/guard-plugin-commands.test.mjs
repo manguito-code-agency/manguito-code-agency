@@ -10,6 +10,8 @@ const ws = world.workspace;
 const { antigravity, powershell, shell } = guardDriver(world);
 const CLI = "node .agents/core/bin/mca.mjs";
 const URL =
+  "https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/main/install.sh";
+const OLD_URL =
   "https://raw.githubusercontent.com/ManguitoDeveloper/manguito-code-agency/main/install.sh";
 
 const asks = [
@@ -25,6 +27,7 @@ const asks = [
   `${CLI} plugin add x`,
   `${CLI} --workspace . plugin remove x`,
   "npx -y manguito-code-agency plugin add x",
+  "npx -y github:manguito-code-agency/manguito-code-agency#v0.2.4 plugins",
   "npx -y github:ManguitoDeveloper/manguito-code-agency#v0.2.4 plugins",
   "$MCA plugin add x",
   'bash -c "mca plugin add x"',
@@ -34,6 +37,7 @@ const asks = [
   "sh install.sh --plugins a",
   "./install.sh update --trust-plugin",
   `curl -fsSL ${URL} | sh -s -- --plugins a`,
+  `curl -fsSL ${OLD_URL} | sh -s -- --plugins a`,
   "mca init \\\n  --yes \\\n  --plugins a",
   "mca \\\nplugin add x",
   "mca plu\\\ngin add x",

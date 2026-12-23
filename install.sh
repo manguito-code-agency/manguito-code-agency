@@ -2,7 +2,7 @@
 set -eu
 
 TAG="v0.2.4"
-SPEC="${MCA_INSTALL_SPEC:-github:ManguitoDeveloper/manguito-code-agency#${TAG}}"
+SPEC="${MCA_INSTALL_SPEC:-github:manguito-code-agency/manguito-code-agency#${TAG}}"
 
 fail() {
   printf 'mca install: %s\n' "$1" >&2

@@ -952,13 +952,16 @@ export function applyConfig(session) {
     : (session.options.allowRules ?? null);
   const claudeVersion = session.options.claudeVersion ?? null;
   const kit = sessionKit(session);
-  const plugins = compilePlugins({
+  const compiled = compilePlugins({
     workspace: session.ws,
     coreDir: join(session.payloadRoot, "core"),
     kit,
     locked: lockedNow(session),
     homedir: session.homedir,
   });
+  const plugins = session.options.releaseDeny
+    ? { ...compiled, deny: [] }
+    : compiled;
   for (const document of configDocuments(kit, {
     allowRules,
     claudeVersion,
@@ -992,7 +995,7 @@ function persistLock(session) {
   return true;
 }
 
-function journalLock(session) {
+export function journalLock(session) {
   lockExisted(session);
   persistLock(session);
 }

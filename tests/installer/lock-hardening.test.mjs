@@ -255,6 +255,18 @@ const badRuleMaps = [
     { "permissions.allow": ["rm -rf /"] },
   ],
   [
+    "a scoped web rule",
+    SETTINGS,
+    "items",
+    { "permissions.allow": ["WebFetch(domain:x)"] },
+  ],
+  [
+    "a lookalike web rule",
+    SETTINGS,
+    "items",
+    { "permissions.allow": ["WebFetchX"] },
+  ],
+  [
     "a rule with a control character",
     SETTINGS,
     "declined",

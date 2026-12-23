@@ -803,10 +803,16 @@ function printUpgrade(io, result, { rollback }) {
   for (const item of result.workspaces) {
     if (item.status !== "synced") {
       io.out(`Workspace ${item.path}: ${item.status} (${item.reason})`);
+      for (const line of item.notices ?? []) io.out(`Note: ${line}`);
       continue;
     }
     io.out(`Workspace ${item.path}: synced`);
     printReport(io, item.report);
+  }
+  if (rollback && result.workspaces.some((item) => item.status === "error")) {
+    io.out(
+      "To finish the rollback: fix the reason above, run mca upgrade with the newer release, then mca upgrade --rollback again.",
+    );
   }
 }
 

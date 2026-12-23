@@ -1,17 +1,32 @@
+import { lstatSync } from "node:fs";
 import { InstallerError } from "./confine.mjs";
-import { applyConfig, writeKitSetting, writeLock } from "./apply.mjs";
+import {
+  applyConfig,
+  journalLock,
+  writeKitSetting,
+  writeLock,
+} from "./apply.mjs";
+import {
+  parseJsonObject,
+  getPath,
+  releaseOwnedItems,
+  renderJson,
+  setPath,
+} from "./json-merge.mjs";
 import {
   KIT_REL,
   effectiveKit,
   permissionsSetting,
   readKitConfig,
   recordPermissions,
+  sha256,
 } from "./manifest.mjs";
 import { detectWorkspaceStacks, readPermissionsCatalog } from "./stacks.mjs";
 import { isSealed } from "./surface.mjs";
 import { readRegularFile } from "../../payload/core/lib/hooks/regular-file.mjs";
 import {
   claudeAllowPath,
+  claudeDenyPath,
   claudeSettingsRel,
 } from "../../payload/core/lib/compiler/settings/claude.mjs";
 
@@ -301,6 +316,144 @@ export function syncAllowRules(session, { platform } = {}) {
   if (state === null) return null;
   if (state === "off") return [];
   return analyzeWorkspace({ workspace: ws, payloadRoot, platform }).items;
+}
+
+function retiredNow(entry, retired) {
+  const held = entry?.items ?? {};
+  const allow = held[claudeAllowPath] ?? [];
+  const deny = held[claudeDenyPath] ?? [];
+  return {
+    [claudeAllowPath]: allow.filter((rule) => retired.allow.includes(rule)),
+    [claudeDenyPath]: retired.deny ? deny : [],
+  };
+}
+
+function without(record, gone) {
+  const next = { ...record };
+  for (const [path, rules] of Object.entries(gone)) {
+    if (next[path] === undefined) continue;
+    next[path] = next[path].filter((rule) => !rules.includes(rule));
+    if (next[path].length === 0) delete next[path];
+  }
+  return next;
+}
+
+function takeOut(session, text, gone) {
+  const parsed = text === null ? { ok: false } : parseJsonObject(text);
+  if (!parsed.ok) {
+    for (const rule of Object.values(gone).flat()) {
+      session.report.notice(
+        `${claudeSettingsRel} could not be read as plain JSON; delete this rule from it by hand: ${rule}`,
+      );
+    }
+    return { written: null, taken: {}, missing: [] };
+  }
+  let value = parsed.value;
+  const taken = {};
+  for (const path of Object.keys(gone)) {
+    const result = releaseOwnedItems(value, path, { items: gone });
+    value = result.value;
+    taken[path] = result.removed;
+  }
+  const removed = Object.values(taken).flat();
+  const missing = (gone[claudeAllowPath] ?? []).filter(
+    (rule) => !removed.includes(rule),
+  );
+  if (removed.length === 0) return { written: null, taken, missing };
+  const next = renderJson(value);
+  session.confinement.writeFile(claudeSettingsRel, next);
+  for (const rule of removed) {
+    session.report.notice(
+      `removed kit permission rule from ${claudeSettingsRel}: ${rule}`,
+    );
+  }
+  return { written: next, taken, missing };
+}
+
+function withRulesBack(text, taken) {
+  const parsed = text === null ? { ok: false } : parseJsonObject(text);
+  if (!parsed.ok) return null;
+  const value = parsed.value;
+  for (const [path, rules] of Object.entries(taken)) {
+    if (rules.length === 0) continue;
+    const found = getPath(value, path);
+    const list = found.found ? found.value : [];
+    if (!Array.isArray(list)) return null;
+    setPath(value, path, [
+      ...list,
+      ...rules.filter((rule) => !list.includes(rule)),
+    ]);
+  }
+  return renderJson(value);
+}
+
+function restoreSettings(session, { before, written, taken }) {
+  const file = `${session.ws}/${claudeSettingsRel}`;
+  const now = readRegularFile(file, SETTINGS_MAX_BYTES);
+  if (now === written) {
+    session.confinement.writeFile(claudeSettingsRel, before);
+    return { digest: null, note: null };
+  }
+  const merged = withRulesBack(now, taken);
+  if (merged === null) {
+    const rules = Object.values(taken).flat().join(", ");
+    return {
+      digest: now === null ? null : sha256(now),
+      lost: taken,
+      note: `${file} changed during the rollback and cannot be read as plain JSON; it was left as it is, without: ${rules}`,
+    };
+  }
+  session.confinement.writeFile(claudeSettingsRel, merged);
+  return { digest: sha256(merged), note: null };
+}
+
+export function retireRules(session, retired) {
+  const entry = session.manifest.get(claudeSettingsRel);
+  const gone = retiredNow(entry, retired);
+  const declined = (entry?.declined?.[claudeAllowPath] ?? []).filter((rule) =>
+    retired.allow.includes(rule),
+  );
+  const rules = [...Object.values(gone).flat(), ...declined];
+  if (rules.length === 0) return null;
+  const file = `${session.ws}/${claudeSettingsRel}`;
+  const present = lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+  const before = readRegularFile(file, SETTINGS_MAX_BYTES);
+  const { written, taken, missing } = present
+    ? takeOut(session, before, gone)
+    : { written: null, taken: {}, missing: gone[claudeAllowPath] };
+  const putSettingsBack = () =>
+    written === null
+      ? { digest: null, note: null }
+      : restoreSettings(session, { before, written, taken });
+  session.manifest.upsert({
+    ...entry,
+    sha256: written === null ? entry.sha256 : sha256(written),
+    items: without(entry.items, gone),
+    declined: without(entry.declined, { [claudeAllowPath]: declined }),
+  });
+  try {
+    journalLock(session);
+  } catch (error) {
+    const { note } = putSettingsBack();
+    if (note !== null) error.message = `${error.message}; ${note}`;
+    throw error;
+  }
+  for (const rule of [...declined, ...missing]) {
+    session.report.notice(
+      `the release you are going back to cannot record that you removed ${rule}, so a later upgrade allows it again`,
+    );
+  }
+  const undo = () => {
+    const { digest, note, lost = {} } = putSettingsBack();
+    session.manifest.upsert({
+      ...entry,
+      sha256: digest ?? entry.sha256,
+      items: without(entry.items, lost),
+    });
+    journalLock(session);
+    return note;
+  };
+  return { rules, undo };
 }
 
 export function setPermissions(session, mode, { platform } = {}) {

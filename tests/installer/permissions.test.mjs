@@ -46,6 +46,7 @@ test("a workspace with no stacks gets only the kit and search rules", () => {
     "Bash(node .agents/core/bin/mca.mjs consent impeccable)",
     "Bash(node .agents/core/bin/mca.mjs consent design-taste-frontend)",
     "WebSearch",
+    "WebFetch",
   ]);
 });
 
@@ -135,11 +136,13 @@ for (const [label, setup, rule, present] of SHAPES) {
   });
 }
 
-test("Windows adds a PowerShell twin for each command rule but not for WebSearch", () => {
+test("Windows adds a PowerShell twin for each command rule but not for the web tools", () => {
   const items = analyze("win32").items;
   assert.ok(items.includes("WebSearch"));
   assert.ok(items.includes("PowerShell(node .agents/core/bin/mca.mjs doctor)"));
+  assert.ok(items.includes("WebFetch"));
   assert.equal(items.includes("PowerShell(WebSearch)"), false);
+  assert.equal(items.includes("PowerShell(WebFetch)"), false);
   assert.equal(
     analyze("linux").items.some((r) => r.startsWith("PowerShell(")),
     false,
@@ -453,7 +456,7 @@ test("permissions show lists kit rules, declined ones and the user's own count",
   const shown = await world.mca(["permissions", "show"]);
   assert.equal(shown.code, 0, shown.err);
   assert.match(shown.out, /^Permissions: on$/m);
-  assert.match(shown.out, /Allow rules the kit added \(6\):/);
+  assert.match(shown.out, /Allow rules the kit added \(7\):/);
   assert.match(
     shown.out,
     /Rules you removed, never added again \(1\):\n {2}WebSearch/,

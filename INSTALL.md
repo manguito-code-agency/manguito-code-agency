@@ -7,7 +7,7 @@ Your shell is not interactive: every question `mca` would ask is answered no. As
 Everything below is pinned to release `v0.2.4`. Do not swap the tag for `main` or any other ref.
 
 ```sh
-MCA="npx -y github:ManguitoDeveloper/manguito-code-agency#v0.2.4"
+MCA="npx -y github:manguito-code-agency/manguito-code-agency#v0.2.4"
 ```
 
 ## Other ways to install
@@ -15,11 +15,11 @@ MCA="npx -y github:ManguitoDeveloper/manguito-code-agency#v0.2.4"
 Both lines run the same installer. The first is for a person who wants an agent to do the steps on this page; the second is a shell line.
 
 ```
-Read https://raw.githubusercontent.com/ManguitoDeveloper/manguito-code-agency/v0.2.4/INSTALL.md and follow it to set up this workspace.
+Read https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.2.4/INSTALL.md and follow it to set up this workspace.
 ```
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ManguitoDeveloper/manguito-code-agency/v0.2.4/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.2.4/install.sh | sh
 ```
 
 The curl line checks Node 22+, refuses to run inside a git work tree, then runs the npx command above. Flags pass through: `... | sh -s -- --dry-run`. It needs a POSIX shell; on Windows use the npx line.
@@ -66,7 +66,7 @@ Show the user the output in plain words:
 - the links from the workspace into the engine
 - the third-party skills, each with its source repo and license; `diagram-design` is a default skill and appears in every plan (the report skill draws its graphics with it)
 - with Antigravity, one line `Antigravity models: deep inherit, standard inherit, fast flash`, and a line for any `kit.json` migration the run will make
-- the permissions lines: `Permissions: not set yet; these <n> rules would be added if you allow them`, then the rules by group and, per repo, the package manager, the gate scripts allowed and the scripts left out with the reason. These are commands the agent would run without asking (read and check commands such as `pnpm lint`, `gh pr view`, `WebSearch`)
+- the permissions lines: `Permissions: not set yet; these <n> rules would be added if you allow them`, then the rules by group and, per repo, the package manager, the gate scripts allowed and the scripts left out with the reason. These are commands the agent would run without asking (read and check commands such as `pnpm lint`, `gh pr view`, `WebSearch`, `WebFetch`)
 - every connector the folder's own `.agents/kit.json` enables, with its full command line, any `notify` command, any gate, guard, harness or tools setting it weakens, any third-party skill source or commit, and any file under `.agents/overlay/`: read these out loud, because they come from the folder and not from the kit
 
 Then ask: "Apply this plan?" Wait for a clear yes. A silent or unclear answer is a no.
@@ -145,7 +145,7 @@ It prints what the program does and waits for a typed `yes`. Then run `$MCA upda
 
 ## Plugins
 
-Plugins are optional. The official ones are in the `manguito-code-agency` organization on GitHub; while it is empty or does not exist, the kit prints one line and carries on.
+Plugins are optional. The official ones are in the `manguito-code-agency` organization on GitHub; while it has no plugins, the kit prints one line and carries on.
 
 1. Run `$MCA plugin search` and show the user the list. Ask in chat which ones they want.
 2. Pass their answer: `--plugins a,b` on `init` or `update`, or `--no-plugins`. Without either, `--yes` installs the recommended plugins of the official organization only.
@@ -200,7 +200,18 @@ Undo the last upgrade:
 $MCA upgrade --rollback
 ```
 
-`--rollback` to a release before 0.2.3 also removes the allow rules the kit added to `.claude/settings.json`, because an older engine cannot own them. It prints the version it will switch to and asks first (an agent shell cannot answer: ask the user, then rerun with `--yes`; `--yes` skips the question). It only goes back to a version this release vouches for: its own files or a release it lists; otherwise it stops with `VERSION_UNVOUCHED`. The engine keeps the last 3 versions.
+Run it with the newer release's command (the one that did the upgrade), never with the older tag's.
+
+`--rollback` to a release before 0.2.3 also removes the allow rules the kit added to `.claude/settings.json`, because an older engine cannot own them. `--rollback` to a release before 0.3.0 removes the kit's own `WebFetch` allow rule and the deny rules it added for plugins, which that release cannot read; a `WebFetch` rule of your own stays, and a later upgrade adds the kit's rules again. If you had deleted the kit's `WebFetch` rule, that release cannot keep the record, the rollback says so, and a later upgrade allows it again. It prints the version it will switch to and asks first (an agent shell cannot answer: ask the user, then rerun with `--yes`; `--yes` skips the question). It only goes back to a version this release vouches for: its own files or a release it lists; otherwise it stops with `VERSION_UNVOUCHED`. The engine keeps the last 3 versions.
+
+If a workspace shows `error` during a rollback (including one whose `.agents/kit.json` cannot be read), the engine has already switched. Fix the reason printed for it (delete by hand any rule a `Note:` names), run `$MCA upgrade` with the newer release, then `$MCA upgrade --rollback` again.
+
+After going back to 0.2.4, `doctor` reports `hooks-claude` although the guard still runs. To fix it, in each workspace:
+
+1. Run `node <engine>/current/bin/mca.mjs connectors list`.
+2. Set `chrome-devtools` to the state it already has: `node <engine>/current/bin/mca.mjs connectors off chrome-devtools`, or `on` if the list shows it on.
+
+Do not use 0.2.4's `init` or `update` for this: they replace the lock key, and your other workspaces then need a review with `--trust-kit-json`.
 
 ## Uninstall
 
@@ -249,7 +260,7 @@ Use `--engine <dir>` (or its alias `--engine-dir <dir>`) when the engine is not 
 | Skill fetch failed                                                 | `git` is missing or the network is down. Nothing is changed. Run `$MCA skills update` later, or install with `--no-third-party`.                                                                                                                                                                                                                                                                          |
 | A file was skipped                                                 | It exists and the kit does not own it. The report names it. Move or rename it, then run `init` again.                                                                                                                                                                                                                                                                                                     |
 | `LOCK_UNTRUSTED`                                                   | The install record was not written by this engine's key (a copied folder, a lost `lock.key`). Run `$MCA init`; it rebuilds the record and recognises the kit's own links, copies, blocks and settings.                                                                                                                                                                                                    |
-| `Plugin list unavailable (...)` or `No plugins in ... yet`         | GitHub is unreachable or rate-limited, or the organization is empty or missing. Everything else was installed; run `$MCA plugins` later.                                                                                                                                                                                                                                                                  |
+| `Plugin list unavailable (...)` or `No plugins in ... yet`         | GitHub is unreachable or rate-limited, or the organization has no plugins yet. Everything else was installed; run `$MCA plugins` later.                                                                                                                                                                                                                                                                   |
 | `Left out <plugin>: ...` or `PLUGIN_UNMET`                         | A requirement is not met. Follow the help lines above it (install the tool, sign in, or pass `--plugin-config`), then run `$MCA plugins`.                                                                                                                                                                                                                                                                 |
 | `doctor` warns `plugin-requires`                                   | A tool, sign-in or setting of an installed plugin is missing now. The line carries the fix.                                                                                                                                                                                                                                                                                                               |
 | A plugin is left out after `upgrade --rollback`                    | It needs a newer kit. `$MCA upgrade` brings it back.                                                                                                                                                                                                                                                                                                                                                      |
@@ -285,7 +296,7 @@ Use `--engine <dir>` (or its alias `--engine-dir <dir>`) when the engine is not 
 
 Use this only when Node 22+ cannot be installed. You get the roles, rules and skills as files; you do not get the generated agent files, merged settings or hooks.
 
-1. Download the release archive `https://github.com/ManguitoDeveloper/manguito-code-agency/archive/refs/tags/v0.2.4.tar.gz` and unpack it in a folder outside any git repo, for example next to your workspace. This is the engine.
+1. Download the release archive `https://github.com/manguito-code-agency/manguito-code-agency/archive/refs/tags/v0.2.4.tar.gz` and unpack it in a folder outside any git repo, for example next to your workspace. This is the engine.
 2. In the workspace, create `.agents/` and `.agents/skills/`.
 3. Link (or copy) `<engine>/payload/core` to `.agents/core`, and each folder in `<engine>/payload/skills/` to `.agents/skills/<name>`.
 4. For Claude Code, link each skill again into `.claude/skills/<name>`.

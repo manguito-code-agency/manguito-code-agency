@@ -17,6 +17,8 @@ const RELEASES = [
       "eight more third-party skills are offered where their stack is found (accessibility, kb-mobile-accessibility, ux-copy, copywriting, copy-editing, seo-audit, schema, seo); mca-accessibility audits against WCAG 2.2 AA",
       "plugins add roles, skills and connections from their own repositories: mca plugins lists them; in a terminal mca init and mca update offer them in a checkbox list, as they do skills",
       "behaviour change: mca init and mca update --yes, also through install.sh, now install the recommended plugins of the official organization only; --no-plugins skips them",
+      "the kit moved to github.com/manguito-code-agency/manguito-code-agency; old install lines still redirect there",
+      "permissions on now also allows WebFetch, so web pages open without a question; delete that line from .claude/settings.json to be asked again (SECURITY.md)",
       "reports export to PDF (mca.mjs report pdf) and screens are captured as images (mca.mjs capture)",
       "lanes: a builder can work in a scratch clone and land its changes in your checkout (mca.mjs lane)",
       "the guard reads many more command forms, so some everyday commands now ask (SECURITY.md)",

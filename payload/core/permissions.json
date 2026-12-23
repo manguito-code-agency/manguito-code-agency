@@ -13,7 +13,11 @@
         "node .agents/core/bin/mca.mjs consent design-taste-frontend"
       ]
     },
-    { "id": "web-search", "when": "always", "tools": ["WebSearch"] },
+    {
+      "id": "web-search",
+      "when": "always",
+      "tools": ["WebSearch", "WebFetch"]
+    },
     {
       "id": "github-read",
       "when": "github-remote",

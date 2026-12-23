@@ -50,6 +50,9 @@ test("the 0.3.0 row names the new roles, offers and the helper switch", () => {
     "report pdf",
     "lane",
     "asked again",
+    "also allows WebFetch",
+    "github.com/manguito-code-agency/manguito-code-agency",
+    "still redirect",
     "plugin-requires",
     "report-pdf",
   ]) {

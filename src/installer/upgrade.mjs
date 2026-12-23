@@ -5,6 +5,7 @@ import {
   installVersion,
   isLocalCheckout,
   listWorkspaces,
+  previewRollback,
   requireEngine,
   rollback as rollbackEngine,
   snapshotPackage,
@@ -12,8 +13,8 @@ import {
   vouchedHashes,
 } from "./engine.mjs";
 import { convergeBase, openSession, writeLock } from "./apply.mjs";
-import { effectiveKit, isValidWorkspace } from "./manifest.mjs";
-import { syncAllowRules } from "./permissions.mjs";
+import { effectiveKit, isValidWorkspace, readKitConfig } from "./manifest.mjs";
+import { retireRules, syncAllowRules } from "./permissions.mjs";
 import { detectStacks, pendingOffers } from "./skills.mjs";
 import { findChildRepos } from "./detect.mjs";
 import { isSealed } from "./surface.mjs";
@@ -22,22 +23,39 @@ import { whatsNewLines } from "./whats-new.mjs";
 import { canonicalPath } from "../../payload/core/lib/canonical-path.mjs";
 
 const ITEMS_FIRST_VERSION = [0, 2, 3];
+const RULE_FIRST_VERSIONS = { WebFetch: [0, 3, 0] };
+const DENY_FIRST_VERSION = [0, 3, 0];
 
 function toNumber(part) {
   const number = Number(part);
   return String(number) === part ? number : NaN;
 }
 
-export function releasesKitItems(version) {
+function isBefore(version, first) {
   const core = String(version).split("+")[0].split("-")[0].split(".");
   const parts = core.map(toNumber);
   if (parts.length !== 3 || parts.some(Number.isNaN)) return true;
   for (let index = 0; index < 3; index += 1) {
-    if (parts[index] !== ITEMS_FIRST_VERSION[index]) {
-      return parts[index] < ITEMS_FIRST_VERSION[index];
-    }
+    if (parts[index] !== first[index]) return parts[index] < first[index];
   }
   return false;
+}
+
+export function releasesKitItems(version) {
+  return isBefore(version, ITEMS_FIRST_VERSION);
+}
+
+export function rulesUnknownTo(version) {
+  return Object.keys(RULE_FIRST_VERSIONS).filter((rule) =>
+    isBefore(version, RULE_FIRST_VERSIONS[rule]),
+  );
+}
+
+function retiredBy(version) {
+  return {
+    allow: rulesUnknownTo(version),
+    deny: isBefore(version, DENY_FIRST_VERSION),
+  };
 }
 
 const NOTE_LABEL = {
@@ -64,6 +82,45 @@ function noteMissingSkills(session) {
   }
 }
 
+function retireAhead({ paths, retired, ...options }) {
+  const done = new Map();
+  for (const path of paths) {
+    if (!isValidWorkspace(path, options.engineDir)) continue;
+    try {
+      const session = openSession({ workspace: path, ...options });
+      const retiredHere = retireRules(session, retired);
+      done.set(path, { ...retiredHere, notices: session.report.notices });
+    } catch {
+      continue;
+    }
+  }
+  return done;
+}
+
+function putBack(done) {
+  const problems = [];
+  for (const [path, { undo, rules }] of done) {
+    try {
+      const note = undo?.();
+      if (note) problems.push(note);
+    } catch (error) {
+      problems.push(
+        `could not put back ${path} (${error.message}); check these rules in its .claude/settings.json: ${rules.join(", ")}`,
+      );
+    }
+  }
+  return problems;
+}
+
+function unreadableKit(path) {
+  try {
+    readKitConfig(path);
+    return null;
+  } catch (error) {
+    return error.code === "ENOTDIR" ? null : error;
+  }
+}
+
 function syncWorkspace({
   path,
   engineDir,
@@ -72,27 +129,47 @@ function syncWorkspace({
   vouched,
   noteDefaults,
   releaseItems = false,
+  retired = null,
+  carried = [],
   claudeVersion = null,
   force = false,
   env,
 }) {
   if (!isValidWorkspace(path, engineDir)) {
+    const broken = retired === null ? null : unreadableKit(path);
+    if (broken !== null) {
+      return {
+        path,
+        status: "error",
+        reason: broken.message,
+        notices: carried,
+      };
+    }
     return {
       path,
       status: "invalid",
       reason: "no .agents/kit.json pointing at this engine",
     };
   }
+  let session = null;
   try {
-    const session = openSession({
+    session = openSession({
       workspace: path,
       engineDir,
       homedir,
       now,
       vouched,
-      options: { releaseItems, claudeVersion, force, env },
+      options: {
+        releaseItems,
+        releaseDeny: retired?.deny,
+        claudeVersion,
+        force,
+        env,
+      },
     });
+    session.report.notices.push(...carried);
     const recordedVersion = session.manifest.engineVersion;
+    if (retired !== null) retireRules(session, retired);
     if (!releaseItems) session.options.allowRules = syncAllowRules(session);
     convergeBase(session);
     for (const line of whatsNewLines(recordedVersion, session.engineVersion)) {
@@ -106,6 +183,7 @@ function syncWorkspace({
       path,
       status: "error",
       reason: error.code ? `${error.message} [${error.code}]` : error.message,
+      notices: session?.report.notices ?? carried,
     };
   }
 }
@@ -147,17 +225,40 @@ export async function runUpgrade({
   env = {},
 }) {
   let result;
+  let early = new Map();
+  const vouched = vouchedHashes(packageRoot);
   const expected = registeredCount(engineHome, homedir);
   steps.add(expected);
   if (rollback) {
-    const moved = await steps.step(`Switching the engine to ${expect}`, () =>
-      rollbackEngine({
-        engineHome,
-        homedir,
-        expect,
-        packageRoot,
-      }),
-    );
+    const target = previewRollback({ engineHome, homedir, packageRoot });
+    if (expect !== undefined && target.to !== expect) {
+      throw new InstallerError(
+        "VERSION_CONFLICT",
+        "The engine changed while waiting for confirmation; run the rollback again",
+      );
+    }
+    early = retireAhead({
+      paths: listWorkspaces({ engineHome: target.engine, homedir }),
+      retired: retiredBy(target.to),
+      engineDir: target.engine,
+      homedir,
+      now,
+      vouched,
+    });
+    let moved;
+    try {
+      moved = await steps.step(`Switching the engine to ${target.to}`, () =>
+        rollbackEngine({
+          engineHome,
+          homedir,
+          expect: target.to,
+          packageRoot,
+        }),
+      );
+    } catch (error) {
+      error.message = [error.message, ...putBack(early)].join("; ");
+      throw error;
+    }
     result = {
       engine: moved.engine,
       from: moved.from,
@@ -196,7 +297,6 @@ export async function runUpgrade({
       "The engine did not switch to the expected version",
     );
   }
-  const vouched = vouchedHashes(packageRoot);
   const paths = listWorkspaces({ engineHome: engineDir, homedir });
   steps.add(paths.length - expected);
   result.workspaces = [];
@@ -213,6 +313,8 @@ export async function runUpgrade({
         force,
         env,
         releaseItems: rollback && releasesKitItems(result.to),
+        retired: rollback ? retiredBy(result.to) : null,
+        carried: early.get(path)?.notices,
       }),
     );
   }

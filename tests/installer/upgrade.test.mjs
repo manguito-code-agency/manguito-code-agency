@@ -11,8 +11,15 @@ import {
   writeWebRepo,
 } from "../helpers/mca-fixture.mjs";
 import { escapeRegExp } from "../helpers/platform.mjs";
-import { ALLOW, SETTINGS, allowOf } from "../helpers/allow-rules.mjs";
-import { releasesKitItems } from "../../src/installer/upgrade.mjs";
+import { ALLOW, SETTINGS, allowOf, unanswer } from "../helpers/allow-rules.mjs";
+import {
+  deleteWebFetch,
+  upgradeToWebFetch,
+} from "../helpers/web-fetch-release.mjs";
+import {
+  releasesKitItems,
+  rulesUnknownTo,
+} from "../../src/installer/upgrade.mjs";
 
 let world;
 
@@ -276,3 +283,67 @@ test("a forward upgrade keeps the kit's rules and a rollback below 0.2.3 release
   assert.equal(world.entry(SETTINGS).items, undefined);
   assert.match(back.out + back.err, /removed kit permission rule/);
 });
+
+for (const [version, expected] of [
+  ["0.2.4", ["WebFetch"]],
+  ["0.2.4+abc123", ["WebFetch"]],
+  ["0.3.0", []],
+  ["0.3.0+abc123", []],
+  ["", ["WebFetch"]],
+]) {
+  test(`rules a rollback to "${version}" has to drop: [${expected}]`, () => {
+    assert.deepEqual(rulesUnknownTo(version), expected);
+  });
+}
+
+for (const [label, mine, kitOwned] of [
+  ["adds it as the kit's", ["Bash(mine)"], true],
+  ["leaves the user's own as theirs", ["Bash(mine)", "WebFetch"], false],
+]) {
+  test(`an upgrade to the release with WebFetch ${label}; uninstall removes only the kit's`, async () => {
+    const next = await upgradeToWebFetch(world, { allow: mine });
+    assert.ok(allowOf(world).includes("WebFetch"));
+    assert.equal(
+      world.entry(SETTINGS).items[ALLOW].includes("WebFetch"),
+      kitOwned,
+    );
+    const result = await world.mca(["uninstall", "--yes"], {
+      packageRoot: next,
+    });
+    assert.equal(result.code, 0, result.err);
+    assert.deepEqual(world.json(SETTINGS).permissions.allow, mine);
+  });
+}
+
+test("a WebFetch rule the person deleted is not added again", async () => {
+  const next = await upgradeToWebFetch(world, { allow: ["Bash(mine)"] });
+  deleteWebFetch(world);
+  for (const argv of [["upgrade"], ["permissions", "on"]]) {
+    const result = await world.mca(argv, { packageRoot: next });
+    assert.equal(result.code, 0, result.err);
+    assert.equal(allowOf(world).includes("WebFetch"), false, argv.join(" "));
+  }
+  assert.deepEqual(world.entry(SETTINGS).declined, { [ALLOW]: ["WebFetch"] });
+});
+
+for (const [label, prepare] of [
+  ["with permissions on", () => {}],
+  ["after the person deleted it", () => deleteWebFetch(world)],
+  ["with the answer unset", () => unanswer(world)],
+]) {
+  test(`a rollback below 0.3.0 leaves no WebFetch record ${label}`, async () => {
+    const next = await upgradeToWebFetch(world, { allow: ["Bash(mine)"] });
+    prepare();
+    if (label === "after the person deleted it") {
+      await world.mca(["upgrade"], { packageRoot: next });
+    }
+    const result = await world.mca(["upgrade", "--rollback", "--yes"], {
+      packageRoot: next,
+    });
+    assert.equal(result.code, 0, result.err);
+    assert.equal(allowOf(world).includes("WebFetch"), false);
+    assert.ok(allowOf(world).includes("WebSearch"));
+    const entry = world.entry(SETTINGS);
+    assert.equal(JSON.stringify(entry).includes("WebFetch"), false);
+  });
+}
