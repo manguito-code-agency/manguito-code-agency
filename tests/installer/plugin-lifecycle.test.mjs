@@ -36,6 +36,9 @@ const UPDATE = ["update", "--yes"];
 const SKIPPED =
   /Plugin update check skipped \(GitHub could not be reached\); later: mca plugin update/;
 
+const { version: current } = JSON.parse(
+  readFileSync(join(repoRoot, "package.json"), "utf8"),
+);
 const noNetwork = new URL("../helpers/no-network.mjs", import.meta.url).href;
 
 let world;
@@ -95,7 +98,7 @@ describe("plugin lifecycle", posixOnly("tools"), () => {
     await ok(INIT);
     const next = clonePackage(world.box, {
       version: "9.9.9",
-      lists: [{ version: "0.2.4", dir: repoRoot }],
+      lists: [{ version: current, dir: repoRoot }],
     });
     const newer = (argv, preload = []) => {
       const bin = join(next, "bin", "mca.mjs");
@@ -123,7 +126,10 @@ describe("plugin lifecycle", posixOnly("tools"), () => {
     const back = newer(["upgrade", "--rollback", "--yes"]);
     const lines = back.split("\n").filter((line) => line.includes(FOLDER));
     assert.equal(lines.length, 1, back);
-    assert.match(lines[0], /needs kit 9\.0\.0 or newer and this is 0\.2\.4/);
+    assert.ok(
+      lines[0].includes(`needs kit 9.0.0 or newer and this is ${current}`),
+      lines[0],
+    );
     assert.match(lines[0], /mca upgrade brings it back/);
     assert.ok(!wired());
     assert.equal(installedVersion(), "0.1.0");
