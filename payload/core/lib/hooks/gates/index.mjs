@@ -10,6 +10,7 @@ import { ownerAsk } from "./owner-ask.mjs";
 import { placement } from "./placement.mjs";
 import { plan } from "./plan.mjs";
 import { staleChat } from "./stale-chat.mjs";
+import { tracker } from "./tracker.mjs";
 
 export const gates = [
   guard,
@@ -23,5 +24,6 @@ export const gates = [
   staleChat,
   ownerAsk,
   memory,
+  tracker,
   notify,
 ];

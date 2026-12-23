@@ -5,24 +5,23 @@ import { defaultKitPath } from "../compiler/kit.mjs";
 import { byName, listTree, sha256 } from "../digest.mjs";
 import { renameRetry } from "../fs-retry.mjs";
 import { parseFrontmatter } from "../frontmatter.mjs";
-import { explorerGrantText, pluginItems } from "./contributions.mjs";
+import { explorerGrantText, isWanted, pluginItems } from "./contributions.mjs";
+import { changedPaths, readManifestText } from "./changes.mjs";
+import { applies, effectiveValues } from "./requires.mjs";
 import { isWiredHook } from "./hook-events.mjs";
 import {
   GRANTED_CORE_ROLE,
   MANIFEST_FILE,
   manifestHead,
+  addressProblem,
   parseManifest,
 } from "./manifest.mjs";
 import { cleanText, needsNewerKit } from "./registry.mjs";
-import { asciiHosts, fitAll } from "./screen.mjs";
+import { asciiHosts, fitAll, quote, shown } from "./screen.mjs";
 
 const PLUGINS_REL = ".agents/plugins";
 
 const NOT_WIRED = [
-  [
-    ({ provides }) => Object.keys(provides).length > 0,
-    "Not run yet: this version stores the plugin's providers and calls none of them.",
-  ],
   [
     ({ hooks }) => hooks.some((hook) => !isWiredHook(hook)),
     "Not wired: some of the plugin's hooks use an event this version does not wire (see docs/plugins.md).",
@@ -360,6 +359,8 @@ export function verifySnapshot(snapshot, { tag, kitVersion }) {
     throw refused(`${MANIFEST_FILE}: ${parsed.reason}`);
   }
   const { manifest } = parsed;
+  const address = addressProblem(manifest);
+  if (address !== null) throw refused(`${MANIFEST_FILE}: ${address}`);
   if (tag !== null && `v${manifest.version}` !== tag) {
     throw refused(
       `The manifest says ${manifest.version} but the tag is ${tag}`,
@@ -398,13 +399,7 @@ export function pluginRecord(
   };
 }
 
-function quoted(parts) {
-  return parts
-    .map((part) =>
-      /^[^\s"']+$/.test(part) && part !== "with" ? part : JSON.stringify(part),
-    )
-    .join(" ");
-}
+const quoted = (parts) => parts.map(shown).join(" ");
 
 function condition({ when, os }) {
   const notes = [];
@@ -421,14 +416,19 @@ const REQUIREMENT_TEXT = {
   tool: (item) =>
     `${item.name} ${item.min} or newer, checked by running: ${quoted([item.name, item.versionArg])} ${EVERY_TIME}`,
   auth: (item) =>
-    `${item.name}, checked by running: ${quoted(item.check)} ${EVERY_TIME}`,
-  mcp: (item) => `you confirm the sign-in for connector ${item.connector}`,
-  config: (item) => {
-    const choices =
-      item.choices === undefined ? "" : ` (${item.choices.join(", ")})`;
-    return `asks you for ${item.key}: ${item.prompt}${choices}`;
-  },
+    `${quote(item.name)}, checked by running: ${quoted(item.check)} ${EVERY_TIME}`,
+  mcp: (item) => `you sign in to connector ${item.connector} after the install`,
+  config: (item) =>
+    `asks you for ${item.key} (${valueRules(item).join(", ")}): ${quote(item.prompt)}`,
 };
+
+function valueRules({ type, choices, secure, max }) {
+  return [
+    type === "choice" ? `one of ${choices.join(", ")}` : `type ${type}`,
+    ...(secure ? ["https only"] : []),
+    ...(max === undefined ? [] : [`at most ${max} characters`]),
+  ];
+}
 
 function environmentText(env) {
   if (env === undefined) return "";
@@ -449,7 +449,7 @@ function denyText({ name, deny, ...item }) {
 function connectorText(item) {
   const does =
     item.type === "http"
-      ? `connects to ${quoted([item.url])}`
+      ? `connects to ${shown(asciiHosts(item.url))}`
       : `runs: ${quoted([item.command, ...(item.args ?? [])])}`;
   return `connector ${item.name} ${asciiHosts(does)}${environmentText(item.env)}${condition(item)}`;
 }
@@ -518,11 +518,11 @@ function addedItems(contributions) {
 function helpItems(requirement, help) {
   return Object.entries(help ?? {}).map(([where, entry]) => {
     const steps = [
-      ...(entry.command ? [`run: ${entry.command}`] : []),
-      ...(entry.link ? [`see: ${entry.link}`] : []),
+      ...(entry.command ? [`run: ${quote(entry.command)}`] : []),
+      ...(entry.link ? [`see: ${shown(entry.link)}`] : []),
     ].join("; ");
     const what = requirement.name ?? requirement.connector ?? requirement.key;
-    return `its help for ${what} on ${where} says to ${asciiHosts(steps)}`;
+    return `its help for ${shown(what)} on ${where} says to ${asciiHosts(steps)}`;
   });
 }
 
@@ -542,7 +542,7 @@ export const commonLicense = (license) => COMMON_LICENSES.has(license);
 
 function licenseText(license) {
   if (license === null) return "NO LICENSE DECLARED";
-  return COMMON_LICENSES.has(license) ? license : `${license} (unusual)`;
+  return COMMON_LICENSES.has(license) ? license : `${shown(license)} (unusual)`;
 }
 
 function shortRevision(record) {
@@ -601,11 +601,14 @@ export function consentLines(record, { description, leftOut, org, width }) {
       : [`  Rules loaded in every session: ${contributions.ruleBytes} bytes`];
   const lines = [
     `Plugin ${record.name} ${record.version}`,
-    ...(description ? [`  Says about itself: ${description}`] : []),
+    ...(description ? [`  Says about itself: ${quote(description)}`] : []),
     `  Source: ${record.repo}  ${shortRevision(record)}`,
     `  Trust: ${trustText(record, org)}`,
     `  License: ${licenseText(record.license)}`,
     `  Harnesses: ${contributions.harnesses.join(", ")}`,
+    ...(contributions.systems
+      ? [`  Runs on: ${contributions.systems.join(", ")}`]
+      : []),
     ...codeLines(record),
     ...section("Adds", addedItems(contributions)),
     ...bytes,
@@ -625,14 +628,60 @@ function reviewed(record) {
     added: addedItems(contributions),
     writes: contributions.repoWrites,
     needs: requiredItems(contributions),
+    systems: contributions.systems ?? ["every system"],
+    code: runsOwnCode(record) ? ["its own code, as you"] : [],
   };
+}
+
+function recorded({ contributions }) {
+  const rest = { ...contributions };
+  delete rest.ruleBytes;
+  const { help } = rest;
+  const helps = (rest.requires ?? []).map((_item, at) => help?.[at] ?? null);
+  return JSON.parse(JSON.stringify({ ...rest, help: helps }));
 }
 
 export function sameReview(owned, next) {
   return (
     owned.license === next.license &&
-    isDeepStrictEqual(reviewed(owned), reviewed(next))
+    (runsOwnCode(owned) || !runsOwnCode(next)) &&
+    isDeepStrictEqual(recorded(owned), recorded(next))
   );
+}
+
+const onNow = (items, test, before, after) =>
+  items.filter((item) => !test(item, before) && test(item, after));
+
+export function switchedOnLines(contributions, values, platform) {
+  const { chosen, before, after } = values;
+  const { connectors, requires, help = [], roleUses = {} } = contributions;
+  const added = onNow(connectors, isWanted, chosen, after);
+  const wanted = (item, values) =>
+    applies(item, effectiveValues(requires, values, platform), platform);
+  const needed = onNow(requires, wanted, before, after);
+  const runs = needed.some((item) => ["tool", "auth"].includes(item.kind));
+  if (added.length === 0 && !runs) return [];
+  const names = new Set(added.map((item) => item.name));
+  const uses = Object.fromEntries(
+    Object.entries(roleUses).map(([role, use]) => [
+      role,
+      {
+        connectors: Object.fromEntries(
+          Object.entries(use.connectors ?? {}).filter(([name]) =>
+            names.has(name),
+          ),
+        ),
+      },
+    ]),
+  );
+  return [
+    ...added.flatMap((item) => [connectorText(item), ...denyText(item)]),
+    ...roleUseItems({ connectors, roleUses: uses }),
+    ...requiredItems({
+      requires: needed,
+      help: needed.map((item) => help[requires.indexOf(item)]),
+    }),
+  ];
 }
 
 function listDiff(before, after) {
@@ -686,9 +735,7 @@ function changedSections(owned, next) {
     ],
     ["Code changed", changed.filter((path) => !PROSE_FILE.test(path))],
   ];
-  return groups.flatMap(([title, items]) =>
-    items.length === 0 ? [] : section(title, items),
-  );
+  return groups.flatMap(([title, items]) => changedSection(title, items));
 }
 
 function compareAddress(owned, next) {
@@ -696,17 +743,91 @@ function compareAddress(owned, next) {
   return [`  Compare: ${next.repo}/compare/${owned.commit}...${next.commit}`];
 }
 
-export function updateLines(owned, next, { org, width }) {
+function changedSection(title, items) {
+  return items.length === 0 ? [] : section(title, items);
+}
+
+function reviewDiff(owned, next) {
   const before = reviewed(owned);
   const after = reviewed(next);
   const license =
     owned.license === next.license
-      ? licenseText(next.license)
-      : `CHANGED: ${licenseText(owned.license)} -> ${licenseText(next.license)}`;
-  const rules = [
-    owned.contributions.ruleBytes,
-    next.contributions.ruleBytes,
-  ].join(" -> ");
+      ? []
+      : [
+          `  License: CHANGED: ${licenseText(owned.license)} -> ${licenseText(next.license)}`,
+        ];
+  return [
+    ...license,
+    ...[
+      ["Harnesses", "harnesses"],
+      ["Runs", "code"],
+      ["Runs on", "systems"],
+      ["What it adds", "added"],
+      ["Says it writes in your repositories", "writes"],
+      ["Needs", "needs"],
+    ].flatMap(([title, key]) =>
+      changedSection(title, listDiff(before[key], after[key])),
+    ),
+  ];
+}
+
+function manifestDiff(manifests) {
+  const [before, after] = manifests.map(readManifestText);
+  if (before === null || after === null) {
+    return [
+      "  Its manifest cannot be compared: the installed copy was changed or is missing",
+    ];
+  }
+  const keys = changedPaths(before, after).filter((key) => key !== "version");
+  const kit =
+    before.minKit === after.minKit
+      ? []
+      : [`  Needs kit: ${shown(before.minKit)} -> ${shown(after.minKit)}`];
+  const named =
+    keys.length === 0 ? [] : [`  Changed in its manifest: ${keys.join(", ")}`];
+  return [...kit, ...named];
+}
+
+function unlisted(owned, next) {
+  const keys = changedPaths(recorded(owned), recorded(next));
+  return [`  What it adds or needs differs in: ${keys.join(", ")}`];
+}
+
+function bodyDiff(owned, next, manifests) {
+  const bytes = [owned, next].map((item) => item.contributions.ruleBytes);
+  const review = reviewDiff(owned, next);
+  const files = fileDiff(owned, next);
+  const named = manifestDiff(manifests);
+  const content = [
+    ...named,
+    ...(bytes[0] === bytes[1]
+      ? []
+      : [`  Rules loaded in every session: ${bytes.join(" -> ")} bytes`]),
+    ...changedSections(owned, next),
+    ...changedSection("Files", files),
+  ];
+  if (!sameReview(owned, next)) {
+    return [
+      ...review,
+      ...(review.length > 0 ? [] : unlisted(owned, next)),
+      ...content,
+    ];
+  }
+  const manifest = `* ${pluginRoot(next.name)}/${MANIFEST_FILE}`;
+  const quiet =
+    named.length === 0 &&
+    bytes[0] === bytes[1] &&
+    files.every((line) => line === manifest);
+  return quiet
+    ? ["  Nothing changes but the version"]
+    : ["  No change to what it adds or needs", ...content];
+}
+
+export function updateLines(
+  owned,
+  next,
+  { org, width, manifests = [null, null] },
+) {
   const lines = [
     `Plugin ${next.name} ${owned.version} -> ${next.version}`,
     ...(owned.repo === next.repo
@@ -715,18 +836,8 @@ export function updateLines(owned, next, { org, width }) {
     `  From: ${shortRevision(owned)}`,
     `  To: ${shortRevision(next)}`,
     `  Trust: ${trustText(next, org)}`,
-    `  License: ${license}`,
     ...codeLines(next),
-    ...section("Harnesses", listDiff(before.harnesses, after.harnesses)),
-    ...section("What it adds", listDiff(before.added, after.added)),
-    ...section(
-      "Says it writes in your repositories",
-      listDiff(before.writes, after.writes),
-    ),
-    ...section("Needs", listDiff(before.needs, after.needs)),
-    `  Rules loaded in every session: ${rules} bytes`,
-    ...changedSections(owned, next),
-    ...section("Files", fileDiff(owned, next)),
+    ...bodyDiff(owned, next, manifests),
   ];
   return [...fitAll(lines, width), ...compareAddress(owned, next)];
 }

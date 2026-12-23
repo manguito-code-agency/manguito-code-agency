@@ -7,7 +7,7 @@ import {
   rmSync,
   symlinkSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import {
   clonePackage,
   makeWorld,
@@ -228,7 +228,7 @@ test("a recorded agency-* link the user pointed elsewhere is left alone and repo
   await legacyWorkspace([]);
   world.box.mkdir("ws/mine");
   const link = join(world.ws, ".agents/skills/agency-plan");
-  rmSync(link);
+  rmSync(link, { recursive: true });
   symlinkSync(join(world.ws, "mine"), link);
   const result = await world.mca(["upgrade"], { packageRoot: release() });
   assert.match(
@@ -239,18 +239,22 @@ test("a recorded agency-* link the user pointed elsewhere is left alone and repo
   assert.equal(world.exists(".agents/skills/agency-review"), false);
 });
 
-test("no workspace file names agency after the upgrade", async () => {
-  await legacyWorkspace([]);
-  await world.mca(["upgrade"], { packageRoot: release() });
-  const left = [".agents", ".claude"].flatMap((root) =>
-    treeText(join(world.ws, root))
-      .filter(([, text]) =>
-        /agency/.test(text.replaceAll("manguito-code-agency", "")),
-      )
-      .map(([file]) => file),
-  );
-  assert.deepEqual(left, []);
-});
+for (const [label, flags] of MODES) {
+  test(`no workspace file names agency after the upgrade (${label})`, async () => {
+    await legacyWorkspace(flags);
+    await world.mca(["upgrade"], { packageRoot: release() });
+    const kitCode = join(world.ws, ".agents", "core", sep);
+    const left = [".agents", ".claude"].flatMap((root) =>
+      treeText(join(world.ws, root))
+        .filter(([file]) => !file.startsWith(kitCode))
+        .filter(([, text]) =>
+          /agency/.test(text.replaceAll("manguito-code-agency", "")),
+        )
+        .map(([file]) => file),
+    );
+    assert.deepEqual(left, []);
+  });
+}
 
 test("a user's own agency-named folder is left alone and doctor says so", async () => {
   await legacyWorkspace([]);

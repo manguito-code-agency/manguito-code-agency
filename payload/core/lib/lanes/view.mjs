@@ -27,6 +27,8 @@ const FILESYSTEM_KEYS = [
   "precomposeunicode",
   "symlinks",
 ];
+const LINE_KEYS = ["autocrlf", "eol"];
+const LINE_VALUE = /^(?:true|false|input|lf|crlf|native)$/i;
 const INSTALL_FOLDERS = [
   "node_modules",
   ".pnpm-store",
@@ -91,6 +93,13 @@ export function copyGitInfo(main, mainDir, info) {
   }
 }
 
+export function lineSettings(main) {
+  return LINE_KEYS.flatMap((key) => {
+    const value = main.attempt("config", "--get", `core.${key}`);
+    return value !== null && LINE_VALUE.test(value) ? [[key, value]] : [];
+  });
+}
+
 function viewConfig(main, format) {
   const lines = [
     "[core]",
@@ -102,6 +111,9 @@ function viewConfig(main, format) {
   for (const key of FILESYSTEM_KEYS) {
     const value = main.attempt("config", "--type=bool", "--get", `core.${key}`);
     if (value !== null) lines.push(`\t${key} = ${value}`);
+  }
+  for (const [key, value] of lineSettings(main)) {
+    lines.push(`\t${key} = ${value}`);
   }
   if (format !== "sha1") lines.push("[extensions]", "\tobjectformat = sha256");
   return `${lines.join("\n")}\n`;

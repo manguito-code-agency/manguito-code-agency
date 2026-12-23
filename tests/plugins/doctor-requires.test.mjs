@@ -73,7 +73,7 @@ describe("doctor plugin-requires", posixOnly("tools"), () => {
     [
       "a failed sign-in",
       { "gh auth status": { code: 1 } },
-      /^WARN plugin-requires: gated: .*\(may go online\).*Run: gh auth login/,
+      /^WARN plugin-requires: gated: .*\(may go online\).*gated says, run: gh auth login/,
     ],
     [
       "an old tool",
@@ -104,7 +104,7 @@ describe("doctor plugin-requires", posixOnly("tools"), () => {
     await addPlugin([mcp()], extra);
     const { lines, spawn } = await doctorLines();
     assert.deepEqual(lines, [
-      "OK   plugin-requires: gated: sign-in for connector example-http is checked in the harness",
+      "OK   plugin-requires: gated: sign-in for connector example-http is checked in the harness; if you have not signed in: Claude Code: run /mcp in a new session and sign in to example-http",
     ]);
     assert.equal(spawn.calls.length, 0);
   });

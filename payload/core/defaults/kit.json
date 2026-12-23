@@ -107,6 +107,7 @@
       "windowDays": 10
     },
     "notify": { "enabled": false, "command": "", "minSeconds": 120 },
+    "tracker": { "enabled": true },
     "staleChat": { "enabled": true, "idleMinutes": 60, "minTokens": 150000 },
     "ownerAsk": { "enabled": true },
     "helpers": { "enabled": true },
@@ -116,7 +117,13 @@
   "memory": { "claudeAutoMemory": "off" },
   "plugins": {
     "registry": { "org": "manguito-code-agency", "topic": "mca-plugin" },
-    "declined": []
+    "declined": [],
+    "providers": {}
+  },
+  "tracker": {
+    "parkIssues": false,
+    "deferredIssues": false,
+    "recapUpdates": false
   },
   "connectors": [
     {

@@ -1,9 +1,11 @@
 const HEREDOC_WORD =
   /<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\([^\s;&|<>()]+)|([^\s;&|<>()'"\\$`]+))/y;
 const WORD_BREAK = /[\s;&|()]/;
+const UNESCAPING_OPENERS = ["${", "((", "["];
 const HEREDOC_NEXT = /^(?:[\s;&|<>()]|$)/;
 const CLOSERS = { "]": "[", "}": "${" };
 const TICK_ESCAPE = /\\([$`\\])/g;
+const QUOTED_TICK_ESCAPE = /\\([$`\\"])/g;
 const ANSI = "$'";
 
 function lineEnd(text, from) {
@@ -55,6 +57,12 @@ function heredocAt(text, at) {
   };
 }
 
+function tickBodies(body, quoted) {
+  const plain = body.replace(TICK_ESCAPE, "$1");
+  const unquoted = quoted ? body.replace(QUOTED_TICK_ESCAPE, "$1") : plain;
+  return unquoted === plain ? [plain] : [plain, unquoted];
+}
+
 function mathReader(text) {
   const open = { "[": 0, "${": 0, "((": 0 };
   let parenAt = -1;
@@ -78,7 +86,12 @@ function mathReader(text) {
   };
 }
 
-export function readSubstitutions(text, tick) {
+function firstOpener(text) {
+  const found = UNESCAPING_OPENERS.map((opener) => text.indexOf(opener));
+  return Math.min(...found.map((at) => (at === -1 ? Infinity : at)));
+}
+
+export function readSubstitutions(text, tick, { unescape = true } = {}) {
   const bodies = [];
   const literal = new Set();
   const cuts = [];
@@ -88,6 +101,8 @@ export function readSubstitutions(text, tick) {
   let pending = [];
   let quote = null;
   const math = mathReader(text);
+  const opener = firstOpener(text);
+  const quotedAt = (at) => unescape && (quote === '"' || opener < at);
 
   const open = (from) => {
     frames.push({ from, depth: 0, quote });
@@ -135,7 +150,7 @@ export function readSubstitutions(text, tick) {
       const end = closingTick(text, i + 1);
       if (end === -1) break;
       if (frames.length === 0) {
-        bodies.push(text.slice(i + 1, end).replace(TICK_ESCAPE, "$1"));
+        bodies.push(...tickBodies(text.slice(i + 1, end), quotedAt(i)));
       }
       i = end;
     } else if (ch === "$" && next === "(") {

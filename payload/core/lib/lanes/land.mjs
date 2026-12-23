@@ -140,7 +140,30 @@ function restore(main, backup) {
   return [...new Set(failed)];
 }
 
-function applyToMain({ main, mainDir, file, changed }) {
+function endingOf(bytes) {
+  if (bytes.includes(0)) return null;
+  const text = bytes.toString("latin1");
+  const lines = text.split("\n").length - 1;
+  const windows = text.split("\r\n").length - 1;
+  if (lines === 0) return null;
+  if (windows === 0) return "\n";
+  return windows === lines ? "\r\n" : null;
+}
+
+function keepEndings(backup, ownEndings) {
+  for (const { rel, path, copy, mode } of backup) {
+    if (mode === undefined || ownEndings.has(rel)) continue;
+    if (statOf(path)?.isFile() !== true) continue;
+    const before = endingOf(readFileSync(copy));
+    const bytes = readFileSync(path);
+    const after = endingOf(bytes);
+    if (before === null || after === null || before === after) continue;
+    const text = bytes.toString("latin1").replaceAll(after, before);
+    writeFileSync(path, text, "latin1");
+  }
+}
+
+function applyToMain({ main, mainDir, file, changed, ownEndings }) {
   applyPatch(main, file, "--check");
   const store = mkdtempSync(join(tmpdir(), `${BACKUP_PREFIX}${process.pid}-`));
   let keep = false;
@@ -150,6 +173,7 @@ function applyToMain({ main, mainDir, file, changed }) {
     const backup = backUp(mainDir, store, changed);
     try {
       applyPatch(main, file);
+      keepEndings(backup, ownEndings);
     } catch (error) {
       const failed = restore(mainDir, backup);
       if (failed.length === 0) throw error;
@@ -225,7 +249,14 @@ function applyLane({ view, main, mainDir, refs }, request) {
     note(`${repo} HEAD moved since the lane opened; applying by content`);
   }
   try {
-    applyToMain({ main: writer(mainDir), mainDir, file, changed });
+    const { ownEndings } = patch;
+    applyToMain({
+      main: writer(mainDir),
+      mainDir,
+      file,
+      changed,
+      ownEndings,
+    });
   } catch (error) {
     const state = error.partial
       ? "is only partly restored"

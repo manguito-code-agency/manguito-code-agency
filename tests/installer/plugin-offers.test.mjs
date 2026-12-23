@@ -420,7 +420,7 @@ describe("plugin list", posixOnly("tools"), () => {
     });
     const spawn = fakeSpawn({ ...SIGNED_IN, "gh auth status": { code: 1 } });
     const result = await ok(["update", "--yes"], { spawn });
-    assert.match(result.out, /Run: gh auth login/);
+    assert.match(result.out, /says, run: gh auth login/);
     assert.match(result.out, /Left out gated: its needs are not met/);
     assert.deepEqual(installed(), ["alpha"]);
   });

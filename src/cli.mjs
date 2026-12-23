@@ -13,6 +13,7 @@ import {
   writeLock,
 } from "./installer/apply.mjs";
 import { InstallerError } from "./installer/confine.mjs";
+import { commandArgument } from "./output/shell-word.mjs";
 import {
   detectWorkspace,
   evaluateWorkspace,
@@ -79,6 +80,7 @@ import {
   unregister,
 } from "./installer/uninstall.mjs";
 import { commandPlugin } from "./commands/plugin.mjs";
+import { INSTALLER_VERBS } from "../payload/core/lib/plugins/runner.mjs";
 import {
   commandPlugins,
   offerPlugins,
@@ -121,6 +123,12 @@ import {
 } from "../payload/core/lib/doctor/claude-version.mjs";
 
 const defaultPackageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+function rerunHint(offer, platform = process.platform) {
+  if (!offer) return "";
+  const { word, note } = commandArgument(offer, platform);
+  return `; run again with --workspace ${word}${note}`;
+}
 
 function rotationLines(rotated, id) {
   const lines = [
@@ -236,6 +244,7 @@ const USAGE = [
   "  plugin add <name|owner/repo[@ref]|./path> | remove <name> | update [name]",
   "         | list | search [text] [--yes] [--trust-plugin] [--workspace <dir>] [--engine <dir>]",
   "         [--plugin-config <plugin>.<key>=<value>]  (repeatable; add and update)",
+  "  plugin <name> <command> [args...]  (a plugin's own command, inside the workspace)",
   "  plugins [--workspace <dir>] [--engine <dir>]",
   "  <anything else> is forwarded to the engine's current core",
 ].join("\n");
@@ -513,7 +522,7 @@ async function commandInit(opts, ctx, io) {
     if (!accepted) {
       throw new InstallerError(
         "WORKSPACE_IN_REPO",
-        `Refusing to install inside the git work tree ${detection.gitRoot}${offer ? `; run again with --workspace ${offer}` : ""}`,
+        `Refusing to install inside the git work tree ${detection.gitRoot}${rerunHint(offer, ctx.platform)}`,
       );
     }
     target = offer;
@@ -1235,14 +1244,24 @@ async function commandSkills(opts, positionals, ctx, io) {
   return code;
 }
 
-function forward(argv, ctx, io) {
+function isPluginScript(command, [name, script]) {
+  if (command !== "plugin" || script === undefined) return false;
+  return !name.startsWith("-") && !INSTALLER_VERBS.has(name);
+}
+
+function forwardedWorkspace(argv) {
   const { values } = parseArgs({
     args: argv,
     strict: false,
     allowPositionals: true,
     options: { workspace: text },
   });
-  const ws = findWorkspace({ workspace: values.workspace }, ctx.cwd);
+  return values.workspace;
+}
+
+function forward(argv, ctx, io, { attached = false } = {}) {
+  const workspace = attached ? undefined : forwardedWorkspace(argv);
+  const ws = findWorkspace({ workspace }, ctx.cwd);
   const engines = trustedEngineDirs({
     env: ctx.env,
     homedir: ctx.homedir,
@@ -1267,11 +1286,15 @@ function forward(argv, ctx, io) {
     "bin",
     "mca.mjs",
   );
-  const run = spawnSync(process.execPath, [script, ...argv], {
-    cwd: ctx.cwd,
-    encoding: "utf8",
-    stdio: ["inherit", "pipe", "pipe"],
-  });
+  const run = (ctx.spawnSync ?? spawnSync)(
+    process.execPath,
+    [script, ...argv],
+    {
+      cwd: ctx.cwd,
+      encoding: "utf8",
+      stdio: attached ? "inherit" : ["inherit", "pipe", "pipe"],
+    },
+  );
   if (run.stdout) io.out(run.stdout.replace(/\n$/, ""));
   if (run.stderr) io.err(run.stderr.replace(/\n$/, ""));
   return run.status ?? 1;
@@ -1305,6 +1328,9 @@ export async function run(argv, context = {}) {
       );
       io.out(pkg.version);
       return 0;
+    }
+    if (isPluginScript(command, rest)) {
+      return forward(argv, ctx, io, { attached: true });
     }
     if (!(command in COMMANDS)) return forward(argv, ctx, io);
     let parsed;

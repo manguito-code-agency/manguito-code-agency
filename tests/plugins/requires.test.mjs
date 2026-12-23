@@ -35,9 +35,11 @@ import {
   auth,
   makeRequirementWorld,
   mcp,
+  pathList,
   plugin,
   scriptedUi,
   setting,
+  testPlatforms,
   tool,
 } from "../helpers/requirement-world.mjs";
 
@@ -85,22 +87,24 @@ describe("each kind of requirement", () => {
       { "gh auth status": { code: 1, stderr: "secret detail" } },
       /^not signed in: gh exited with code 1$/,
     ],
-    ["a harness sign-in", mcp(), {}, /only you can confirm/],
+    ["a harness sign-in", mcp(), {}, /after the install/],
     ["a stored value", setting("topic", "slug"), {}, null, { topic: "a-1" }],
     ["a missing value", setting("topic", "slug"), {}, /has no value/],
   ];
-  for (const [name, requirement, answers, reason, values = {}] of cases) {
-    test(name, async () => {
-      const world = makeRequirementWorld(answers);
-      try {
-        const context = world.context({ values });
-        const result = await checkRequirement(requirement, context);
-        assert.equal(result.ok, reason === null, result.reason);
-        if (reason !== null) assert.match(result.reason, reason);
-      } finally {
-        world.cleanup();
-      }
-    });
+  for (const platform of testPlatforms) {
+    for (const [name, requirement, answers, reason, values = {}] of cases) {
+      test(`${name} on ${platform}`, async () => {
+        const world = makeRequirementWorld(answers);
+        try {
+          const context = world.context({ values, platform });
+          const result = await checkRequirement(requirement, context);
+          assert.equal(result.ok, reason === null, result.reason);
+          if (reason !== null) assert.match(result.reason, reason);
+        } finally {
+          world.cleanup();
+        }
+      });
+    }
   }
 });
 
@@ -157,24 +161,24 @@ const help = {
 };
 
 test("help is picked for the system or the harness and cleaned", () => {
-  const where = { plugin: "example", harnesses: ["claude", "antigravity"] };
+  const harnesses = ["claude", "antigravity"];
   const lines = (requirement, platform) =>
-    helpLines(requirement, { ...where, platform });
+    helpLines("example", requirement, { harnesses, platform });
   assert.deepEqual(lines(tool({ help }), "darwin"), [
-    "Link: https://example.com/mac",
-    "Run: brew install gh",
+    "example says, link: https://example.com/mac",
+    "example says, run: brew install gh",
   ]);
   assert.deepEqual(lines(tool({ help }), "linux"), [
-    "Link: https://example.com/any",
+    "example says, link: https://example.com/any",
   ]);
   assert.deepEqual(lines(tool(), "linux"), []);
   assert.deepEqual(
     lines(auth({ help: { any: { command: "a\u001b[31m\u202eb" } } }), "linux"),
-    ["Run: a[31mb"],
+    ["example says, run: a[31mb"],
   );
   const steps = lines(mcp({ help: { claude: { command: "/mcp" } } }), "linux");
   assert.match(steps[0], /Claude Code: run \/mcp .* example-http/);
-  assert.equal(steps[1], "Run: /mcp");
+  assert.equal(steps[1], "example says, run: /mcp");
   assert.match(steps[2], /Antigravity: sign in to example-http/);
   assert.deepEqual(lines(setting("topic", "slug"), "linux"), [
     "Set it with --plugin-config example.topic=<value>",
@@ -194,19 +198,22 @@ describe("finding a program", () => {
   const find = (name, path, extra) =>
     resolveProgram(name, world.context({ env: { PATH: path }, ...extra }));
 
-  test("relative, empty and workspace PATH entries are never searched", () => {
-    world.write("ws/bin/gh", "");
-    const inside = join(world.workspace, "bin");
-    const result = find("gh", `:.:bin::${inside}`);
-    assert.match(result.reason, /not found/);
-    const next = find("gh", `${inside}:${world.bin}`);
-    assert.equal(next.file, join(world.bin, "gh"));
-    assert.equal(
-      checkEnv(world.context({ env: { PATH: `.:${inside}:${world.bin}` } }))
-        .PATH,
-      world.bin,
-    );
-  });
+  for (const platform of testPlatforms) {
+    test(`relative, empty and workspace PATH entries are never searched on ${platform}`, () => {
+      world.write("ws/bin/gh", "");
+      world.write("ws/bin/gh.exe", "");
+      const inside = join(world.workspace, "bin");
+      const skipped = pathList(platform, "", ".", "bin", "", inside);
+      const result = find("gh", skipped, { platform });
+      assert.match(result.reason, /not found/);
+      const both = pathList(platform, inside, world.bin);
+      const next = find("gh", both, { platform });
+      const program = platform === "win32" ? "gh.exe" : "gh";
+      assert.equal(next.file, join(world.bin, program));
+      const env = { PATH: pathList(platform, ".", inside, world.bin) };
+      assert.equal(checkEnv(world.context({ env, platform })).PATH, world.bin);
+    });
+  }
 
   test("a link into the workspace is refused", posixOnly, () => {
     const target = world.write("ws/bin/real", "");
@@ -371,7 +378,7 @@ describe("settling several plugins", () => {
     assert.equal(result.outcome, "settled");
     assert.deepEqual(names(result.ready), ["example", "other"]);
     assert.deepEqual(ui.asked, [CHOICE_QUESTION]);
-    assert.ok(ui.said.includes("  Run: gh auth login"));
+    assert.ok(ui.said.includes("  example says, run: gh auth login"));
   });
 
   const answers = [

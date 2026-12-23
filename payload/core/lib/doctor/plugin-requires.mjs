@@ -5,9 +5,9 @@ import { readPluginConfig } from "../plugins/config-store.mjs";
 import { pluginRoot } from "../plugins/install.mjs";
 import { MANIFEST_FILE, parseManifest } from "../plugins/manifest.mjs";
 import {
-  applies,
-  effectiveValues,
   findUnmet,
+  helpLines,
+  signIns,
   systemProblem,
 } from "../plugins/requires.mjs";
 
@@ -60,18 +60,19 @@ async function checkPlugin(add, record, context) {
   for (const entry of unmet) {
     add("plugin-requires", "warn", unmetText(record.name, entry));
   }
-  const values = effectiveValues(requires, plugin.values, platform);
-  const signIns = requires.filter(
-    (item) => item.kind === "mcp" && applies(item, values, platform),
-  );
-  for (const { connector } of signIns) {
+  const waiting = signIns(requires, plugin.values, platform);
+  for (const requirement of waiting) {
+    const steps = helpLines(record.name, requirement, {
+      platform,
+      harnesses: plugin.harnesses,
+    });
     add(
       "plugin-requires",
       "ok",
-      `${record.name}: sign-in for connector ${connector} is checked in the harness`,
+      `${record.name}: sign-in for connector ${requirement.connector} is checked in the harness; if you have not signed in: ${steps.join("; ")}`,
     );
   }
-  if (unmet.length + signIns.length > 0) return;
+  if (unmet.length + waiting.length > 0) return;
   const online = requires.some((item) => item.kind === "auth");
   add(
     "plugin-requires",

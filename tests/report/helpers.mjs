@@ -72,3 +72,12 @@ export function roundsPage({ uris, split = "rounds-1-home.html" }) {
 
 export const PNG_URI =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+
+export const LINUX_BROWSER = "/usr/bin/chromium";
+
+export const LINUX_AS_ROOT = {
+  platform: "linux",
+  getuid: () => 0,
+  isFile: () => true,
+  realpath: (path) => path,
+};

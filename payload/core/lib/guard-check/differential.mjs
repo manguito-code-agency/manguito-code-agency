@@ -1,5 +1,6 @@
 import { GENERATOR_TABLES } from "./tables.mjs";
 import { bareRedirectShapes, generateCommands } from "./generate.mjs";
+import { variableLines } from "./generate-variables.mjs";
 import { HARNESS_PATHS, createJudge, expandPlaceholders } from "./judge.mjs";
 import { currentRoot, makeGuardWorld } from "./world.mjs";
 
@@ -74,7 +75,10 @@ export async function runDifferential({
   try {
     const judgeBase = await createJudge(baseRoot, world);
     const judgeCurrent = await createJudge(root, world);
-    const generated = generateCommands({ seed, count: generate });
+    const generated = [
+      ...generateCommands({ seed, count: generate }),
+      ...variableLines({ seed, count: generate }),
+    ];
     const commands = [...new Set([...corpus, ...generated])];
     return {
       commands: commands.length,

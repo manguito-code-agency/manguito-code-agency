@@ -18,9 +18,11 @@ const ADD = ["plugin", "add", repoOf("example")];
 const help = { any: { command: "gh auth login" } };
 const basics = [tool(), auth({ help }), setting("topic", "slug")];
 const signedOut = { ...SIGNED_IN, "gh auth status": { code: 1 } };
-const connectorsOf = (name) => [
-  { name: `${name}-http`, type: "http", url: "https://mcp.example.com/mcp" },
+const SERVER = "https://mcp.example.com/mcp";
+const connectorsOf = (name, url = SERVER) => [
+  { name: `${name}-http`, type: "http", url },
 ];
+const STEP = /run \/mcp in a new session and sign in to example-http/g;
 
 describe("requirements on plugin add and update", posixOnly("tools"), () => {
   let world;
@@ -32,12 +34,15 @@ describe("requirements on plugin add and update", posixOnly("tools"), () => {
 
   afterEach(() => world.dispose());
 
-  const publish = (requires, { name = "example", version = "0.1.0" } = {}) =>
+  const publish = (
+    requires,
+    { name = "example", version = "0.1.0", url } = {},
+  ) =>
     world.publish(repoOf(name), {
       manifest: manifestOf(name, {
         version,
         requires,
-        contributes: { connectors: connectorsOf(name) },
+        contributes: { connectors: connectorsOf(name, url) },
       }),
     });
   const stored = (name = "example") => {
@@ -87,25 +92,49 @@ describe("requirements on plugin add and update", posixOnly("tools"), () => {
       assert.equal(done.code, 1);
       assert.match(done.err, message);
       assert.match(done.out, /example needs gh sign-in: not signed in/);
-      assert.match(done.out, /Run: gh auth login/);
+      assert.match(done.out, /example says, run: gh auth login/);
       assert.deepEqual(state(), before);
       assert.equal(stored(), null);
     });
   }
 
-  const sign = [
-    ["confirmed", "r", 0, 1],
-    ["not confirmed", "c", 1, 0],
+  test("a harness sign-in is explained after the install, never asked", async () => {
+    publish([mcp()]);
+    const { extra, prompt } = guided(["y"]);
+    const done = await world.cli(ADD, extra);
+    assert.equal(done.code, 0, done.err);
+    assert.equal(prompt.questions.length, 1);
+    assert.equal(world.plugins().length, 1);
+    assert.equal(done.out.match(STEP)?.length, 1);
+    assert.ok(done.out.indexOf("Installed example") < done.out.search(STEP));
+    assert.doesNotMatch(done.out, /answer r/);
+  });
+
+  test("--yes refuses a sign-in without naming an answer", async () => {
+    publish([mcp()]);
+    const done = await world.cli([...ADD, "--yes"]);
+    assert.equal(done.code, 1);
+    assert.match(done.out, /in your own terminal without --yes/);
+    assert.doesNotMatch(done.out, /answer r/);
+    assert.equal(world.plugins().length, 0);
+  });
+
+  const servers = [
+    ["the same server says nothing", SERVER, 0],
+    ["another server says it again", `${SERVER}/v2`, 1],
   ];
-  for (const [name, reply, code, installed] of sign) {
-    test(`a harness sign-in ${name}`, async () => {
+  for (const [name, url, times] of servers) {
+    test(`an update with ${name}`, async () => {
       publish([mcp()]);
-      const { extra } = guided(["y", reply]);
-      const done = await world.cli(ADD, extra);
-      assert.equal(done.code, code, done.err);
-      assert.match(done.out, /Claude Code: run \/mcp/);
-      assert.equal(world.plugins().length, installed);
-      assert.ok(world.plugins().every((item) => !("pending" in item)));
+      await world.cli(ADD, guided(["y"]).extra);
+      publish([mcp()], { version: "0.2.0", url });
+      const done = await world.cli(
+        ["plugin", "update", "example"],
+        guided(["y"]).extra,
+      );
+      assert.equal(done.code, 0, done.err);
+      assert.deepEqual(versions(), ["0.2.0"]);
+      assert.equal(done.out.match(STEP)?.length ?? 0, times);
     });
   }
 
@@ -122,7 +151,7 @@ describe("requirements on plugin add and update", posixOnly("tools"), () => {
       "setting topic: has no value",
       "Set it with --plugin-config example.topic=<value>",
       "gh sign-in: not signed in",
-      "Run: gh auth login",
+      "example says, run: gh auth login",
       "sign-in for connector example-http",
     ]) {
       assert.ok(done.out.includes(line), line);

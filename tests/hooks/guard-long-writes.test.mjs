@@ -10,12 +10,13 @@ import {
   harnessesFor,
   payloadsFor,
 } from "../helpers/guard-tables.mjs";
+import { slashPath } from "../helpers/platform.mjs";
 
 const world = makeHookWorld();
 after(() => world.cleanup());
 const driver = guardDriver(world);
 const ws = world.workspace;
-const KIT = `${ws}/.agents`;
+const KIT = `${slashPath(ws)}/.agents`;
 const ALL = harnessesFor(driver);
 const DIRECT = ALL.filter(([name]) => !name.includes("nesting"));
 
@@ -84,7 +85,7 @@ const RESOLVED = [
   ],
   [
     "the engine lock",
-    `D=${world.home}/engine\n${quoted('cat > "$D/workspaces.json"')}`,
+    `D=${slashPath(world.home)}/engine\n${quoted('cat > "$D/workspaces.json"')}`,
     "deny",
   ],
 ];

@@ -228,15 +228,15 @@ describe("mca plugin with a workspace", () => {
     assert.equal(done.code, 0, done.err);
     for (const expected of [
       `Plugin example 0.1.0`,
-      `Says about itself: Sends a message when the owner is needed`,
+      `Says about itself: "Sends a message when the owner is needed"`,
       `from the ${ORG} organization`,
       `connector example-stdio runs: npx -y pkg@1.2.3 "two words"`,
       `hook progress (claude SubagentStart, all tools) runs bin/hook.mjs`,
       `<repo>/.example/`,
       `gh 2.40 or newer, checked by running: gh --version`,
-      `gh sign-in, checked by running: gh auth status`,
-      `asks you for topic: Which topic?`,
-      `Not run yet: this version stores the plugin's providers`,
+      `"gh sign-in", checked by running: gh auth status`,
+      `asks you for topic (type slug): "Which topic?"`,
+      `notify provider (send) runs bin/provide.mjs`,
     ]) {
       assert.ok(unwrapped(done.out).includes(expected), expected);
     }
@@ -516,6 +516,33 @@ describe("mca plugin with a workspace", () => {
       "example",
     ]);
   });
+
+  const UNCHANGED = [
+    ["only the version", {}, /Nothing changes but the version/, /Files:/],
+    [
+      "only a rule's text",
+      { "rules/quiet.md": "Ping less.\n" },
+      /No change to what it adds or needs\n[^]*Instructions changed:/,
+      /Code changed:/,
+    ],
+  ];
+  for (const [name, files, shown, absent] of UNCHANGED) {
+    test(`an update that changes ${name} shows just that`, async () => {
+      publishExample(world);
+      await world.cli(ADD);
+      world.publish(EXAMPLE, {
+        manifest: manifestOf("example", {
+          ...FULL_CONTRIBUTIONS,
+          version: "0.2.0",
+        }),
+        files: { ...FULL_FILES, ...files },
+      });
+      const done = await world.cli(["plugin", "update", "example", "--yes"]);
+      assert.match(done.out, shown);
+      assert.doesNotMatch(done.out, absent);
+      assert.doesNotMatch(done.out, /: nothing|License:/);
+    });
+  }
 
   test("--yes applies an in-org update that adds nothing new", async () => {
     publishExample(world);

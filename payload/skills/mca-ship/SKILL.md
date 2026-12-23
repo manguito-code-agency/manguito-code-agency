@@ -29,6 +29,14 @@ The owner has tested the change and types `/mca-ship [repo...]` or says "ship it
 12. After the last repo: in the plan, set the Status line to `Shipped <date> (<PR urls>)`. In `CHECKLIST.md`, close the manual-test row as `done (owner ran /mca-ship <date>)`, or `done (owner said "<phrase>" <date>)` with the phrase from step 1, and add a ship row `done (<url>)`. Leave `FINDINGS.md` alone. Move the Updated line.
 13. Reply with the shape below.
 
+## Tracker
+
+After step 1: only if a `.agents/plugins/*/mca-plugin.json` provides `tracker` (look, run nothing; else stay silent): run `node .agents/core/bin/mca.mjs provide tracker pending`; unless `done`, skip with one line why. Then read `.agents/core/templates/tracker/calls.md`. Then:
+
+- Before step 4, ticket first: take the branch's line in Branch IDs (calls.md). An ID in a name, title or body counts only after the owner confirms it (`step-2`, `SHA-256`). With none, ask, offer `create`, or take "none" and skip. Record a step 4 branch.
+- Step 11: the title ends with `(<display ID>)` (if open: `gh pr edit --title`, cleaned likewise) and the body has a `Refs <display ID>` line. A staged `create` has no ID yet: `/mca-issues send` adds it later.
+- After the pull request is open and ready, not before: `link-pr`; `comment` with what changed and how it was tested; `move` to `in-review`, never `done`. A direct branch repo gets only the `comment`. A stopped or refused ship writes nothing.
+
 ## Reply
 
 ```

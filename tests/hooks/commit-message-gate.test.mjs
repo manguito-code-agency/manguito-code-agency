@@ -8,11 +8,12 @@ import { loadCorpus } from "../../payload/core/lib/guard-check/corpus.mjs";
 import { expandPlaceholders } from "../../payload/core/lib/guard-check/judge.mjs";
 import { BASH_PATHS, commitWorld } from "../helpers/commit-gate.mjs";
 import { plantHook } from "../helpers/commit-repo.mjs";
-import { posixOnly } from "../helpers/platform.mjs";
+import { nativePath, posixOnly, slashPath } from "../helpers/platform.mjs";
 
 const w = commitWorld();
 after(() => w.world.cleanup());
 const ws = w.world.workspace;
+const typedWs = slashPath(ws);
 const LONG = "x".repeat(120);
 
 w.put("alpha/good.txt", "feat: add x\n");
@@ -67,7 +68,7 @@ const passRows = [
   ],
   ["sudo -u", 'sudo -u me git commit -m "feat: y"'],
   ["env", 'env A=1 git commit -m "feat: y"'],
-  ["-C", `git -C ${ws}/alpha commit -m "feat: y"`],
+  ["-C", `git -C ${typedWs}/alpha commit -m "feat: y"`],
   ["a heredoc body", heredoc("feat: x\n\nbody text")],
   ["a double-quoted heredoc word", heredoc("feat: x\n\nbody text", '"EOF"')],
   [
@@ -138,17 +139,17 @@ const blockRows = [
   ["a bad heredoc body with a quote", heredoc('Say "hi".'), [/type-/]],
   [
     "another repo's own config",
-    `git -C ${ws}/beta commit -m "fix: x"`,
+    `git -C ${typedWs}/beta commit -m "fix: x"`,
     [/type-enum/, /beta\/\.commitlintrc\.json/],
   ],
   [
     "cd into another repo",
-    `cd ${ws}/beta && git commit -m "fix: x"`,
+    `cd ${typedWs}/beta && git commit -m "fix: x"`,
     [/beta\/\.commitlintrc\.json/],
   ],
   [
     "a nested subshell cd",
-    `(cd ${ws}/beta && git commit -m "fix: x")`,
+    `(cd ${typedWs}/beta && git commit -m "fix: x")`,
     [/beta\/\.commitlintrc\.json/],
   ],
   [
@@ -337,8 +338,13 @@ const askRows = [
     /more than 8 commits/,
   ],
   [
+    "a code config in a quoted native path",
+    `git -C "${nativePath(`${ws}/gamma`)}" commit -m "anything"`,
+    /commitlint config is code/,
+  ],
+  [
     "a code config with no hook",
-    `git -C ${ws}/gamma commit -m "anything"`,
+    `git -C ${typedWs}/gamma commit -m "anything"`,
     /commitlint config is code \(commitlint\.config\.js\) and no commit-msg hook[\s\S]*git check gamma --for commit --message-file/,
   ],
 ];
@@ -443,7 +449,7 @@ test(
   () => {
     plantHook(join(ws, "gamma"), ".git/hooks/commit-msg");
     assert.equal(
-      w.judges["Claude bash"](`git -C ${ws}/gamma commit -m "anything"`)
+      w.judges["Claude bash"](`git -C ${typedWs}/gamma commit -m "anything"`)
         .decision,
       "pass",
     );
@@ -455,7 +461,7 @@ test(
   posixOnly("exec bit"),
   () => {
     const { decision, text } = w.judges["Claude bash"](
-      `git -C ${ws}/gamma commit -m "x" --trailer "Co-authored-by: Claude <noreply@anthropic.com>"`,
+      `git -C ${typedWs}/gamma commit -m "x" --trailer "Co-authored-by: Claude <noreply@anthropic.com>"`,
     );
     assert.equal(decision, "deny");
     assert.match(text, /no-ai-attribution/);
@@ -681,11 +687,11 @@ test("-s satisfies a signed-off-by rule and its absence is blocked", () => {
   );
   mkdirSync(join(ws, "delta", ".git"), { recursive: true });
   const signed = w.judges["Claude bash"](
-    `git -C ${ws}/delta commit -sm "feat: x"`,
+    `git -C ${typedWs}/delta commit -sm "feat: x"`,
   );
   assert.equal(signed.decision, "pass", signed.text);
   const plain = w.judges["Claude bash"](
-    `git -C ${ws}/delta commit -m "feat: x"`,
+    `git -C ${typedWs}/delta commit -m "feat: x"`,
   );
   assert.equal(plain.decision, "deny");
   assert.match(plain.text, /signed-off-by/);

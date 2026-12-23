@@ -1,11 +1,16 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { listTree, treeHash } from "../../payload/core/lib/digest.mjs";
-import { resolveInWorkspace } from "../../payload/core/lib/safe-path.mjs";
+import {
+  REQUESTS,
+  kitOwnedProblems,
+  resolveInWorkspace,
+} from "../../payload/core/lib/safe-path.mjs";
 import { createConfinement } from "../../src/installer/confine.mjs";
 import { copyTree } from "../../src/installer/links.mjs";
+import { posixOnly } from "../helpers/platform.mjs";
 import { makeSandbox } from "../helpers/installer-fixture.mjs";
 
 let box;
@@ -155,3 +160,30 @@ test("listTree reports a link given as the root", () => {
   assert.equal(listed[0].link, "real");
   assert.equal(join(box.path("ws"), "lnk"), listed[0].abs);
 });
+
+const LINKED_REQUESTS = [
+  ["a linked request file", `${REQUESTS}/tracker-a.json`, "file"],
+  ["a linked requests folder", REQUESTS, "dir"],
+];
+
+for (const [name, rel, type] of LINKED_REQUESTS) {
+  test(`${name} is a kit-owned problem`, posixOnly("links"), () => {
+    const box = makeSandbox();
+    const outside = join(box.root, "outside");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "file"), "{}");
+    const ws = join(box.root, "ws");
+    mkdirSync(join(ws, rel, ".."), { recursive: true });
+    symlinkSync(
+      type === "dir" ? outside : join(outside, "file"),
+      join(ws, rel),
+    );
+    const problems = kitOwnedProblems(ws);
+    assert.deepEqual(
+      problems.map((problem) => problem.code),
+      ["LINK_IN_PATH"],
+    );
+    assert.match(problems[0].message, /state\/requests/);
+    box.cleanup();
+  });
+}

@@ -1,6 +1,7 @@
 import {
   LITERAL,
   MAX_VALUE_CHARS,
+  PLAIN_VALUES,
   SPECIAL_NAME,
   expandRefs,
 } from "./heredoc.mjs";
@@ -141,6 +142,8 @@ function splitStatements(text) {
 
 function literalValue(raw, scope) {
   let text = raw.replace(PWD_LEAD, "$1.");
+  const whole = scope.values.whole(text, scope);
+  if (whole !== null) return whole;
   if (text === "~" || text.startsWith("~/")) {
     text = `${scope.home}${text.slice(1)}`;
   }
@@ -148,7 +151,7 @@ function literalValue(raw, scope) {
   const limit = MAX_VALUE_CHARS + text.length;
   const expanded = expandRefs(text, scope.env, false, null, limit);
   if (expanded === null) return null;
-  const value = expanded.replace(QUOTED, "$1$2");
+  const value = scope.values.path(expanded.replace(QUOTED, "$1$2"));
   return value.length <= MAX_VALUE_CHARS && LITERAL.test(value) ? value : null;
 }
 
@@ -256,7 +259,14 @@ function childScope(scope) {
 
 function resolveBody(statement, scope, run) {
   if (run.inBody) {
-    return expandRefs(statement.text, scope.env, false, null, run.limit);
+    return expandRefs(
+      statement.text,
+      scope.env,
+      false,
+      null,
+      run.limit,
+      run.values.writer(statement.text, run.splitting),
+    );
   }
   run.copied += scope.env.size + scope.exported.size;
   if (run.copied > MAX_COPIED_NAMES) return null;
@@ -293,7 +303,16 @@ function resolveStatements(statements, scope, run) {
     const inner = innerValues(scope, assignments);
     if (inner !== null) scope.assigned = true;
     const room = run.limit - out.length;
-    const expanded = expandRefs(statement.text, scope.env, false, inner, room);
+    const assigning =
+      DECLARES.has(rest[0]) || assignments.length === rest.length;
+    const expanded = expandRefs(
+      statement.text,
+      scope.env,
+      false,
+      inner,
+      room,
+      run.values.writer(statement.text, assigning ? null : run.splitting),
+    );
     if (expanded === null) return null;
     out += expanded;
     out += statement.separator;
@@ -306,40 +325,51 @@ function resolveStatements(statements, scope, run) {
   return out;
 }
 
-function resolveCommand(command, statements, home, unconditionalOnly, tick) {
+function resolveCommand(command, statements, home, run) {
+  const known = run.values.path(home);
   const scope = {
-    env: new Map(LITERAL.test(home) ? [["HOME", home]] : []),
+    values: run.values,
+    env: new Map(run.values.homeNames(known).map((name) => [name, known])),
     exported: new Set(),
     shared: new Set(),
     exportsAll: false,
     assigned: false,
-    home,
+    home: known,
   };
   const out = resolveStatements(statements, scope, {
-    unconditionalOnly,
+    ...run,
     limit: command.length * GROWTH + SLACK,
     inBody: false,
     copied: 0,
-    tick,
   });
   if (out === null) return null;
   return scope.assigned ? out : command;
 }
 
-export function variableReadings(command, home, tick = () => {}) {
+export function variableReadings(
+  command,
+  home,
+  tick = () => {},
+  values = PLAIN_VALUES,
+) {
   if (!command.includes("$") || !ASSIGNS.test(command)) return [];
   const statements = splitStatements(command);
   const readings = new Set();
   for (const unconditionalOnly of [false, true]) {
-    const text = resolveCommand(
-      command,
-      statements,
-      home,
-      unconditionalOnly,
-      tick,
-    );
-    if (text === null) return null;
-    if (text !== command) readings.add(text);
+    const splitting = values.splitting();
+    for (const on of [false, true]) {
+      if (on && !splitting?.seen) break;
+      if (splitting !== null) splitting.on = on;
+      const text = resolveCommand(command, statements, home, {
+        unconditionalOnly,
+        splitting,
+        values,
+        tick,
+      });
+      if (text === null) {
+        if (values.tooLong()) return null;
+      } else if (text !== command) readings.add(text);
+    }
   }
   return [...readings];
 }

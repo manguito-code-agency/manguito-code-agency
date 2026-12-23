@@ -39,7 +39,7 @@ import {
 } from "./paths.mjs";
 import { writeIgnored } from "./record.mjs";
 import { withLane } from "./unlanded.mjs";
-import { copyGitInfo } from "./view.mjs";
+import { copyGitInfo, lineSettings } from "./view.mjs";
 
 const LOCKFILES = [
   ["pnpm-lock.yaml", "pnpm"],
@@ -108,7 +108,7 @@ function readMain(main) {
   };
 }
 
-function cloneInto(at, { root, mainDir, dir, state }) {
+function cloneInto(at, { main, root, mainDir, dir, state }) {
   at(root).run(
     "clone",
     "-q",
@@ -124,6 +124,9 @@ function cloneInto(at, { root, mainDir, dir, state }) {
     `--git-dir=${join(dir, ".git")}`,
     `--work-tree=${dir}`,
   ]);
+  for (const [key, value] of lineSettings(main)) {
+    lane.run("config", `core.${key}`, value);
+  }
   if (state.branch === null) {
     lane.run("checkout", "-q", "--detach", state.sha);
   } else {
@@ -261,7 +264,7 @@ export function openLane(
   let lane;
   try {
     writeMeta(root, meta);
-    lane = cloneInto(at, { root, mainDir, dir, state });
+    lane = cloneInto(at, { main, root, mainDir, dir, state });
     snapshot({ main, mainDir, lane, dir, repo, note });
     copyEnvFiles(mainDir, dir);
   } catch (error) {

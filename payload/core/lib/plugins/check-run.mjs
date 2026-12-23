@@ -139,12 +139,11 @@ export function endTree(child, { platform, env, spawn }) {
   if (child.pid === undefined) return;
   if (platform === "win32") {
     const root = envValue(env, "SYSTEMROOT", platform) ?? "C:\\Windows";
-    spawn(
+    return spawn(
       join(root, "System32", "taskkill.exe"),
       ["/T", "/F", "/PID", String(child.pid)],
       { stdio: "ignore", windowsHide: true },
     ).on("error", () => child.kill());
-    return;
   }
   try {
     process.kill(-child.pid, "SIGKILL");

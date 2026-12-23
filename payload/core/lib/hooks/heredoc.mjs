@@ -38,6 +38,14 @@ const ASSIGN_WORD = new RegExp(
   "y",
 );
 export const LITERAL = /^[A-Za-z0-9_./][A-Za-z0-9_./@%+=:,-]*$/;
+export const PLAIN_VALUES = Object.freeze({
+  path: (text) => text,
+  whole: () => null,
+  homeNames: (home) => (LITERAL.test(home) ? ["HOME"] : []),
+  splitting: () => null,
+  writer: () => null,
+  tooLong: () => true,
+});
 export const SPECIAL_NAME =
   /^(?:path|fpath|cdpath|manpath|ifs|env|home|pwd|oldpwd|shell|shellopts|bashopts|globignore|fignore|prompt_command|random|srandom|seconds|lineno|optind|optarg|reply|columns|lines|term|status|argv|options|mailpath|psvar|watch|posixly_correct|timeformat|nlspath|locpath|gconv_path|glibc_tunables|lang|language|ps[0-4]|tmp(?:dir|prefix|suffix)|(?:bash|zsh|ksh|ld_|dyld_|mail|hist|lc_|malloc_)\w*)$/i;
 const OPAQUE_CALL = /[`\\#\n]|<<|\$['"[]|\bcase\b/;
@@ -173,6 +181,7 @@ export function expandRefs(
   allowPwd,
   inner = null,
   limit = Infinity,
+  writer = null,
 ) {
   let out = "";
   let last = "";
@@ -194,7 +203,7 @@ export function expandRefs(
       const found =
         inner === null || ch !== "$" ? null : quotedRef(text, at, inner);
       if (found !== null) {
-        add(found.value);
+        add(writer === null ? found.value : writer.nested(found.value, at));
         at += found.length;
         continue;
       }
@@ -202,13 +211,14 @@ export function expandRefs(
       quote = quote === '"' ? "" : '"';
     } else if (ch === "'" && quote === "") {
       quote = "'";
+      if (inner !== null) writer?.enter(at + 1);
     } else if (ch === "$") {
       REFERENCE.lastIndex = at;
       const ref = REFERENCE.exec(text);
       if (ref !== null) {
         const value = lookup(ref[1] ?? ref[2], env, last, quote, allowPwd);
         if (value !== undefined) {
-          add(value);
+          add(writer === null ? value : writer.value(value, at));
           at += ref[0].length;
           continue;
         }
@@ -220,7 +230,7 @@ export function expandRefs(
   return out.length > limit ? null : out;
 }
 
-function valueOf(raw, env) {
+function valueOf(raw, env, path) {
   if (raw.length > MAX_VALUE_CHARS) return null;
   let text;
   if (raw[0] === "'") {
@@ -229,7 +239,13 @@ function valueOf(raw, env) {
     const bare = raw[0] === '"' ? raw.slice(1, -1) : raw;
     text = expandRefs(bare, env, false, null, MAX_VALUE_CHARS);
   }
-  return text !== null && LITERAL.test(text) ? text : null;
+  return literal(text, path);
+}
+
+function literal(text, path) {
+  if (typeof text !== "string") return null;
+  const found = path(text);
+  return LITERAL.test(found) ? found : null;
 }
 
 function layered(over, under) {
@@ -246,7 +262,7 @@ function skipBlanks(text, from) {
   return at;
 }
 
-function readStatements(text, env, endsLine, tick) {
+function readStatements(text, env, endsLine, tick, path) {
   const changes = new Map();
   const pending = new Map();
   const seen = layered(pending, layered(changes, env));
@@ -261,7 +277,7 @@ function readStatements(text, env, endsLine, tick) {
       ASSIGN_WORD.lastIndex = cursor;
       const word = ASSIGN_WORD.exec(text);
       if (word === null) break;
-      const value = valueOf(word[2], seen);
+      const value = valueOf(word[2], seen, path);
       if (value === null || SPECIAL_NAME.test(word[1])) return null;
       pending.set(word[1], value);
       cursor += word[0].length;
@@ -285,18 +301,18 @@ function readStatements(text, env, endsLine, tick) {
   return { changes, end: settled };
 }
 
-function readAssignmentLine(text, at, env, tick) {
+function readAssignmentLine(text, at, { env, path }, tick) {
   const end = lineEnd(text, at);
   const line = text.slice(at, end);
   if (LINE_CONTINUES.test(line)) return null;
-  const read = readStatements(line, env, true, tick);
+  const read = readStatements(line, env, true, tick, path);
   if (read === null || read.end === 0) return null;
   if (line.slice(read.end).trim() !== "") return null;
   return { changes: read.changes, resume: Math.min(end + 1, text.length) };
 }
 
 function resolveSides(before, after, scope, tick) {
-  const lead = readStatements(before, scope.env, false, tick);
+  const lead = readStatements(before, scope.env, false, tick, scope.path);
   if (lead === null) return null;
   const env = layered(lead.changes, scope.env);
   const unread = before.slice(lead.end);
@@ -657,10 +673,11 @@ function isBlank(text, at) {
   return text.slice(at, lineEnd(text, at)).trim() === "";
 }
 
-function startingScope(home) {
+function startingScope(home, path) {
   const env = new Map();
-  if (typeof home === "string" && LITERAL.test(home)) env.set("HOME", home);
-  return { env, room: MAX_EXPANDED_CHARS, quotedBody: false };
+  const known = literal(home, path);
+  if (known !== null) env.set("HOME", known);
+  return { env, path, room: MAX_EXPANDED_CHARS, quotedBody: false };
 }
 
 function asWritten(text, tick) {
@@ -673,10 +690,14 @@ function withCalls(variants, edits) {
   return variants === null || called === "" ? variants : [...variants, called];
 }
 
-export function extractHeredocs(text, tick = () => {}, { home = null } = {}) {
+export function extractHeredocs(
+  text,
+  tick = () => {},
+  { home = null, values = PLAIN_VALUES } = {},
+) {
   if (!text.includes("<<") || text.includes("\r")) return [text];
   const edits = [];
-  const scope = startingScope(home);
+  const scope = startingScope(home, values.path);
   let at = 0;
   while (at < text.length) {
     tick();
@@ -684,7 +705,7 @@ export function extractHeredocs(text, tick = () => {}, { home = null } = {}) {
       at = lineEnd(text, at) + 1;
       continue;
     }
-    const assigned = readAssignmentLine(text, at, scope.env, tick);
+    const assigned = readAssignmentLine(text, at, scope, tick);
     if (assigned !== null) {
       commit(scope.env, assigned.changes);
       at = assigned.resume;

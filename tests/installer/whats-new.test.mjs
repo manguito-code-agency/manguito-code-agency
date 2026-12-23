@@ -19,6 +19,8 @@ describe("whatsNewLines", () => {
     ["0.2.4", "0.2.4", []],
     ["0.2.4", "0.3.0", ["0.3.0"]],
     ["0.3.0", "0.3.0", []],
+    ["0.3.0", "0.3.1", ["0.3.1"]],
+    ["0.2.4", "0.3.1", ["0.3.0", "0.3.1"]],
     ["0.2.4", "0.2.3", []],
     ["0.2.3+abc123", "0.2.4+def456", ["0.2.4"]],
     ["0.2.4+abc123", "0.2.4+def456", []],
@@ -59,6 +61,21 @@ test("the 0.3.0 row names the new roles, offers and the helper switch", () => {
     assert.ok(text.includes(phrase), phrase);
   }
   assert.ok(whatsNewLines("0.2.4", "0.3.0").length <= 14);
+});
+
+test("the 0.3.1 row names the tracker commands and the notify switch", () => {
+  const text = whatsNewLines("0.3.0", "0.3.1").join("\n");
+  for (const phrase of [
+    "/mca-issues",
+    "/mca-issue ",
+    "/mca-start",
+    "/mca-good-morning",
+    ".agents/state/tracker",
+    "gates.notify.enabled",
+    "--trust-kit-json",
+  ]) {
+    assert.ok(text.includes(phrase), phrase);
+  }
 });
 
 test("every row has a version, plain lines and a list of offers", () => {

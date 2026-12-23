@@ -2,6 +2,12 @@ import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeSpawn, makeTools } from "./fake-spawn.mjs";
 import { makeSandbox } from "./installer-fixture.mjs";
+import { onWindows } from "./platform.mjs";
+
+export const hostPlatform = onWindows ? "win32" : "linux";
+export const testPlatforms = onWindows ? ["win32"] : ["linux", "win32"];
+export const pathList = (platform, ...folders) =>
+  folders.join(platform === "win32" ? ";" : ":");
 
 export const tool = (extra) => ({
   kind: "tool",
@@ -70,7 +76,7 @@ export function makeRequirementWorld(answers = {}) {
     spawn,
     context: (extra) => ({
       env: { PATH: bin },
-      platform: "linux",
+      platform: hostPlatform,
       workspace,
       spawn,
       ui: null,

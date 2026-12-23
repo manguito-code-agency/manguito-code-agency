@@ -49,6 +49,14 @@ export function createBackups({ confinement, manifest, now = Date.now }) {
 
 export const REMOVED_ROOT = ".agents/.removed";
 
+function pruneUp({ workspaceRoot }, from) {
+  for (let dir = from; dir !== workspaceRoot;) {
+    if (readdirSync(dir).length > 0) break;
+    rmdirSync(dir);
+    dir = dirname(dir);
+  }
+}
+
 export function moveAside(session, rel, name = rel) {
   const { confinement, now = Date.now } = session;
   session.removedStamp ??= backupStamp(new Date(now()));
@@ -56,12 +64,13 @@ export function moveAside(session, rel, name = rel) {
   const target = confinement.check(dest);
   mkdirSync(dirname(target), { recursive: true });
   const source = confinement.check(rel, { leaf: "self" });
-  renameRetry(source, target);
-  for (let dir = dirname(source); dir !== confinement.workspaceRoot;) {
-    if (readdirSync(dir).length > 0) break;
-    rmdirSync(dir);
-    dir = dirname(dir);
+  try {
+    renameRetry(source, target);
+  } catch (error) {
+    pruneUp(confinement, dirname(target));
+    throw error;
   }
+  pruneUp(confinement, dirname(source));
   session.report.notice(`${rel} moved to ${dest}`);
   return dest;
 }

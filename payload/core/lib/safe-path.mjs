@@ -17,6 +17,7 @@ export const OVERLAY_DIRS = [
   ".agents/overlay/roles",
   ".agents/overlay/path-rules",
 ];
+export const REQUESTS = ".agents/state/requests";
 export const KIT_OWNED_FILES = [
   INPUT_KIT,
   ".agents/kit.lock.json",
@@ -29,6 +30,7 @@ export const KIT_OWNED_FILES = [
 export const KIT_OWNED_FOLDERS = [
   ".agents/memory",
   ".agents/state",
+  REQUESTS,
   ".agents/overlay",
   ...OVERLAY_DIRS,
 ];
@@ -188,6 +190,22 @@ export function isKitOwnedPath(rel) {
   );
 }
 
+function requestProblems(root) {
+  if (plainProblem(root, REQUESTS, { kind: "folder" }) !== null) return [];
+  let entries;
+  try {
+    entries = readdirSync(join(root, ...REQUESTS.split("/")), {
+      withFileTypes: true,
+    });
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    throw error;
+  }
+  return entries
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => plainProblem(root, `${REQUESTS}/${entry.name}`));
+}
+
 export function kitOwnedProblems(root) {
   const files = KIT_OWNED_FILES.map((rel) => plainProblem(root, rel));
   const folders = KIT_OWNED_FOLDERS.map((rel) =>
@@ -203,7 +221,8 @@ export function kitOwnedProblems(root) {
     }
   });
   const seen = new Set();
-  return [...files, ...folders, ...overlay].filter((problem) => {
+  const found = [...files, ...folders, ...overlay, ...requestProblems(root)];
+  return found.filter((problem) => {
     if (problem === null || seen.has(problem.message)) return false;
     seen.add(problem.message);
     return true;

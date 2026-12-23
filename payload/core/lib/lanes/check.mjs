@@ -24,6 +24,8 @@ const CORE_KEYS = new Set([
   "precomposeunicode",
   "symlinks",
   "hookspath",
+  "autocrlf",
+  "eol",
 ]);
 const SECTION_KEYS = {
   core: (sub, key) => sub === undefined && CORE_KEYS.has(key),

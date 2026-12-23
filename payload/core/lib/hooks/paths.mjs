@@ -16,8 +16,12 @@ export const MAX_PATH_CHARS = 4096;
 export const MAX_PATH_SEGMENTS = 256;
 export const MAX_PATHS = 64;
 
+export function composed(text, platform = process.platform) {
+  return platform === "darwin" ? text.normalize("NFC") : text;
+}
+
 export function foldCase(text) {
-  return FOLD_CASE ? text.toLowerCase() : text;
+  return FOLD_CASE ? composed(text).toLowerCase() : text;
 }
 
 export function oversizedPaths(paths) {
@@ -66,13 +70,15 @@ export function createRealResolver() {
 }
 
 export function isInside(target, dir) {
-  const rel = relative(dir, target);
+  const rel = relative(composed(dir), composed(target));
   if (rel === "") return true;
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 export function relativePosix(base, target) {
-  return isInside(target, base) ? toPosix(relative(base, target)) : null;
+  return isInside(target, base)
+    ? toPosix(relative(composed(base), composed(target)))
+    : null;
 }
 
 export class NeedsConfirm extends Error {}
@@ -83,14 +89,27 @@ const LOCAL_UNC =
   /^[\\/]{2}(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)(?=[\\/]|$)/i;
 const DRIVE_PREFIX = /^[A-Za-z]:/;
 
-function windowsSegment(segment) {
-  if (segment === "." || segment === "..") return segment;
+function streamColon(segment, brackets) {
   const colon = segment.indexOf(":");
+  if (!brackets || colon === -1) return colon;
+  const open = segment.indexOf("[");
+  const close = segment.lastIndexOf("]");
+  const listed = open !== -1 && open < colon && colon < close;
+  return listed ? segment.indexOf(":", close + 1) : colon;
+}
+
+function windowsSegment(segment, brackets) {
+  if (segment === "." || segment === "..") return segment;
+  const colon = streamColon(segment, brackets);
   const named = colon === -1 ? segment : segment.slice(0, colon);
   return named.replace(/[. ]+$/, "");
 }
 
-export function canonicalPath(text, platform = process.platform) {
+export function canonicalPath(
+  text,
+  platform = process.platform,
+  { brackets = false } = {},
+) {
   if (platform !== "win32") return text;
   let rest = text;
   if (DEVICE_PREFIX.test(rest)) {
@@ -114,7 +133,7 @@ export function canonicalPath(text, platform = process.platform) {
   return (
     drive +
     parts
-      .map((part, at) => (at % 2 === 0 ? windowsSegment(part) : part))
+      .map((part, at) => (at % 2 === 0 ? windowsSegment(part, brackets) : part))
       .join("")
   );
 }

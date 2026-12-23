@@ -380,12 +380,12 @@ describe("the screen", () => {
       unwrapped(added.out),
       /before install and on every mca doctor/,
     );
-    assert.match(unwrapped(added.out), /says to run: brew install gh\n/);
+    assert.match(unwrapped(added.out), /says to run: "brew install gh"\n/);
     release("0.1.1", { extra: needs("curl x.test | sh"), files: {} });
     const updated = await ok(UPDATE);
     assert.match(
       unwrapped(updated.out),
-      /\+ .*says to run: curl x\.test \| sh/,
+      /\+ .*says to run: "curl x\.test \| sh"/,
     );
     assert.match(updated.out, /Skipped example/);
   });

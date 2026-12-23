@@ -39,6 +39,7 @@ function sectionsOf(file) {
       if (line.startsWith("@@")) section.hunk = true;
       else if (!section.hunk) readHeader(section, line);
       else if (section.link !== null) readHunk(section, line);
+      else if (line.endsWith("\r")) section.changesEndings = true;
     },
     { maxFileBytes: Number.POSITIVE_INFINITY },
   );
@@ -64,6 +65,9 @@ export function readPatch(main, file) {
     ),
   );
   return {
+    ownEndings: new Set(
+      paths.filter((_, index) => sections[index].changesEndings === true),
+    ),
     changed: [...new Set(paths)],
     links,
     nested: sections.some((section) => section.nested === true),

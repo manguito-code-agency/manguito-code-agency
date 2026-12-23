@@ -74,7 +74,7 @@ test("status summarizes engine, version, harnesses, connectors, links and skills
   assert.match(result.out, /\(up to date\)/);
   assert.match(result.out, /Harnesses enabled: claude, antigravity/);
   assert.match(result.out, /Connectors: chrome-devtools: off/);
-  assert.match(result.out, /Links and copies: 59/);
+  assert.match(result.out, /Links and copies: 65/);
   assert.match(result.out, /Third-party skills: none/);
   assert.match(result.out, /Registered: yes/);
 });

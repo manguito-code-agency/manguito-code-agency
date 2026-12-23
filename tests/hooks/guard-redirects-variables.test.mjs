@@ -2,6 +2,7 @@ import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { guardDriver, makeHookWorld } from "../helpers/hooks-fixture.mjs";
 import { defineRows, harnessesFor } from "../helpers/guard-tables.mjs";
+import { slashPath } from "../helpers/platform.mjs";
 import { variableReadings } from "../../payload/core/lib/hooks/variables.mjs";
 
 const world = makeHookWorld();
@@ -51,7 +52,7 @@ const powershellShapes = [
 const variables = [
   ...sameEverywhere("deny", [
     'D=.agents; echo x > "$D/kit.json"',
-    `D=${ws}/.agents; echo x > $D/kit.json`,
+    `D=${slashPath(ws)}/.agents; echo x > $D/kit.json`,
     "D=.agents && echo x > ${D}/kit.json",
     `export D=.agents; bash -c 'echo x > "$D/kit.json"'`,
     `bash -c 'D=.agents; echo x > "$D/kit.json"'`,

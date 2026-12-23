@@ -18,6 +18,7 @@ import {
   oversizedPaths,
   relativePosix,
 } from "../paths.mjs";
+import { patternList } from "../shell-patterns.mjs";
 import { findSecret } from "../secrets.mjs";
 import { GATED_SKILLS, consentRel } from "../../state/program-consent.mjs";
 
@@ -64,6 +65,17 @@ const KIT_FOLDERS = new Set([
   ".claude",
 ]);
 const MCA_SKILL = /^\.agents\/skills\/(?:mca|agency)-[^/]*$/;
+const KIT_FOLDER_GLOBS = [
+  ...KIT_FOLDERS,
+  ".agents/skills/mca-*",
+  ".agents/skills/agency-*",
+  ".claude/skills/mca-*",
+  ".claude/skills/agency-*",
+];
+const LINKED_SKILLS = ["mca-*", "agency-*", ...GATED_SKILLS].map(
+  (skill) => `.claude/skills/${skill}/**`,
+);
+const OWN_LIST_MS = 200;
 const ENGINE_FILES = new Set(["engine.json", "workspaces.json"]);
 const KIT_MESSAGE =
   "The kit manages this file. Change connectors with `mca connectors on|off`, or edit it yourself outside the agent session. A skill's program answer is the owner's: ask them to run `node .agents/core/bin/mca.mjs consent <skill> allow` (or `refuse`) in their own terminal.";
@@ -176,13 +188,84 @@ function kitFolderChecker(ctx) {
   };
 }
 
-function readOnlyChecker(ctx) {
+function listedGlobs(ctx) {
   const extra = Array.isArray(ctx.config.readOnlyPaths)
-    ? ctx.config.readOnlyPaths
+    ? ctx.config.readOnlyPaths.filter((glob) => typeof glob === "string")
     : [];
-  const globs = [...new Set([...BUILT_IN_READ_ONLY, ...extra])].map((glob) =>
-    typeof glob === "string" ? foldCase(glob) : glob,
-  );
+  return [...new Set([...BUILT_IN_READ_ONLY, ...extra])];
+}
+
+function listedUnder(roots, globs) {
+  return roots.flat().flatMap((root) => globs.map((glob) => ({ root, glob })));
+}
+
+function patternLists(ctx, roots, realNearest) {
+  const engineFiles = [...ENGINE_FILES].map((name) => `.agents/${name}`);
+  const core = [...BUILT_IN_READ_ONLY, ...engineFiles, ...LINKED_SKILLS];
+  const known = new Set(core);
+  const own = listedGlobs(ctx).filter((glob) => !known.has(glob));
+  return {
+    core: patternList([
+      ...listedUnder(roots, core),
+      ...ctx.engineDirs.map((dir) => ({ root: realNearest(dir), below: true })),
+    ]),
+    own: patternList(listedUnder(roots, own), { limitMs: OWN_LIST_MS }),
+    folders: patternList(listedUnder(roots, KIT_FOLDER_GLOBS)),
+  };
+}
+
+function patternChecker(ctx) {
+  const realNearest = createRealResolver();
+  const roots = contextRoots(ctx, realNearest);
+  let built = null;
+  const lists = () => (built ??= patternLists(ctx, roots, realNearest));
+  const either = (list, abs, options) => {
+    const real = realNearest(abs);
+    const found = list(abs, options);
+    return found?.sure || real === abs ? found : (list(real, options) ?? found);
+  };
+  const listedFile = (abs, options) => {
+    const core = either(lists().core, abs, options);
+    if (core?.sure) return core;
+    const own = either(lists().own, abs, options);
+    return own?.sure ? own : (core ?? own);
+  };
+  return {
+    file(abs, options) {
+      const found = listedFile(abs, options);
+      if (found === null) return null;
+      if (found.entry === null) {
+        return {
+          action: "ask",
+          message:
+            "Guard: a path with wildcards, or the protected list, is too long to check safely. Confirm it by hand.",
+        };
+      }
+      const { glob } = found.entry;
+      const reason =
+        glob === undefined
+          ? "the shared engine directory, which is read-only. Change the overlay or run an upgrade instead."
+          : `${glob}, which is read-only. ${readOnlyMessage([glob], ctx.engineDirs)}`;
+      return {
+        action: found.sure ? "block" : "ask",
+        name: glob ?? "",
+        message: `Guard: the wildcard in ${shownFolder(ctx.workspace, abs)} can match ${reason}`,
+      };
+    },
+    folder(abs, options) {
+      const found = either(lists().folders, abs, options);
+      return !found?.entry
+        ? null
+        : {
+            action: found.sure ? "block" : "ask",
+            message: `Guard: the wildcard in ${shownFolder(ctx.workspace, abs)} can match the kit folder ${found.entry.glob}.`,
+          };
+    },
+  };
+}
+
+function readOnlyChecker(ctx) {
+  const globs = listedGlobs(ctx).map(foldCase);
   const realNearest = createRealResolver();
   const roots = contextRoots(ctx, realNearest);
   const engines = ctx.engineDirs.map(realNearest);
@@ -251,6 +334,7 @@ export const guard = {
         ctx,
         readOnlyReason,
         kitFolderChecker(ctx),
+        { patterns: patternChecker(ctx) },
       );
       const verdict = check(
         event.command,

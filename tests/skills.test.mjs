@@ -23,6 +23,8 @@ const expectedSkills = [
   "mca-handoff",
   "mca-human-plan",
   "mca-improve-design",
+  "mca-issue",
+  "mca-issues",
   "mca-markup",
   "mca-memory",
   "mca-my-turn",
@@ -36,18 +38,21 @@ const expectedSkills = [
   "mca-see-ya",
   "mca-setup",
   "mca-ship",
+  "mca-start",
   "mca-status",
   "mca-stop",
   "mca-test",
   "mca-visual-qa",
 ];
 const readOnlyOwnerCommands = ["mca-status", "mca-my-turn", "mca-recap"];
+const trackerCommands = ["mca-issues", "mca-issue", "mca-start"];
 const ownerOnly = [
   "mca-handoff",
   "mca-cost",
   "mca-park",
   "mca-stop",
   ...readOnlyOwnerCommands,
+  ...trackerCommands,
 ];
 const askingSkills = [
   ["mca-checkpoint", "checkpoint"],

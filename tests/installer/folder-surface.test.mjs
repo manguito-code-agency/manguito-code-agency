@@ -183,6 +183,11 @@ const surfaceCases = [
     /\[weakens a gate\] rules\.git\.askPhrases\.ship = \["ok"\]/,
   ],
   [
+    "notify pings switched on for a provider plugin",
+    { kit: { schema: 1, gates: { notify: { enabled: true } } } },
+    /\[runs a command\] gates\.notify\.enabled = true/,
+  ],
+  [
     "a notify command",
     {
       kit: {
@@ -203,9 +208,14 @@ const surfaceCases = [
     /\[runs a command\] plugins\.registry\.org = "someone"\n.*\[runs a command\] plugins\.registry\.topic = "other"/,
   ],
   [
-    "an installed-plugin entry written by hand",
+    "a provider picked in kit.json",
     { kit: { schema: 1, plugins: { providers: { tracker: "example" } } } },
     /\[runs a command\] plugins\.providers\.tracker = "example"/,
+  ],
+  [
+    "a tracker extra switched on",
+    { kit: { schema: 1, tracker: { parkIssues: true } } },
+    /\[runs a command\] tracker\.parkIssues = true/,
   ],
   [
     "an overlay rule",
@@ -245,6 +255,16 @@ describe("R3: every folder input is shown, and tagged ones need trust", () => {
       assert.equal(trusted.code, 0, trusted.err);
     });
   }
+});
+
+test("notify pings trusted once stay accepted on the next run", async () => {
+  plantFolder(world, {
+    kit: { schema: 1, gates: { notify: { enabled: true } } },
+  });
+  const first = await world.mca([...quiet, "--trust-kit-json"]);
+  assert.equal(first.code, 0, first.err);
+  const again = await world.mca(quiet);
+  assert.equal(again.code, 0, again.err);
 });
 
 test("settings that only change values need no trust and are still listed", async () => {

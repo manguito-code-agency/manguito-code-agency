@@ -7,7 +7,7 @@ description: Save the step in progress as a local commit: no push, no PR. Starts
 
 ## When to use
 
-The owner types `/mca-checkpoint [repo]` or says "checkpoint", "make a checkpoint" or "commit this locally". It saves the current step as one local commit, before the manual test. Nothing leaves the machine.
+The owner types `/mca-checkpoint [repo]` or says "checkpoint", "make a checkpoint" or "commit this locally". It saves the current step as one local commit, before the manual test. Nothing is pushed.
 
 ## Steps
 
@@ -24,6 +24,10 @@ The owner types `/mca-checkpoint [repo]` or says "checkpoint", "make a checkpoin
 8. Commit: `git -C <repo> commit -F .agents/state/ship/<repo>/COMMIT_MSG`. The repo's own hooks run. When one fails, stop and reply with its first failing line. Never `--no-verify`.
 9. In the plan's `CHECKLIST.md`, keep the step row's status and add `checkpoint <sha8>` to its proof. Move the Updated line.
 10. Reply with the shape below.
+
+## Tracker
+
+After step 1: only if a `.agents/plugins/*/mca-plugin.json` provides `tracker` (look, run nothing; else stay silent): run `node .agents/core/bin/mca.mjs provide tracker pending`; unless `done`, skip with one line why. Then read `.agents/core/templates/tracker/calls.md`. Then, after the commit, when Branch IDs (calls.md) has this branch, call `progress`, the only thing a checkpoint sends: `Done: n of m` and the step title, no code or paths.
 
 ## Reply
 

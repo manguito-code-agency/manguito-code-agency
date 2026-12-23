@@ -1,10 +1,12 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { guardDriver, makeHookWorld } from "../helpers/hooks-fixture.mjs";
+import { nativePath, slashPath } from "../helpers/platform.mjs";
 
 const world = makeHookWorld();
 after(() => world.cleanup());
 const ws = world.workspace;
+const typedWs = slashPath(ws);
 const { shell, powershell } = guardDriver(world);
 const CLI = ".agents/core/bin/mca.mjs";
 
@@ -288,7 +290,7 @@ const keywordCases = [
   ],
   [
     "an unknown folder and the root's absolute copy",
-    `cd $R && node ${ws}/${CLI} doctor`,
+    `cd $R && node ${typedWs}/${CLI} doctor`,
     ws,
     "pass",
   ],
@@ -358,14 +360,14 @@ const cases = [
   ],
   [
     "a stray 0.2.x copy by absolute path",
-    `node ${ws}/.agents/core/bin/agency.mjs doctor`,
+    `node ${typedWs}/.agents/core/bin/agency.mjs doctor`,
     ws,
     "ask",
   ],
   ["the workspace copy from the root", `node ${CLI} git check x`, ws, "pass"],
   [
     "the workspace copy by absolute path",
-    `node ${ws}/${CLI} git check x`,
+    `node ${typedWs}/${CLI} git check x`,
     `${ws}/alpha`,
     "pass",
   ],
@@ -389,7 +391,7 @@ const cases = [
   ],
   [
     "a child repo copy by absolute path",
-    `node ${ws}/alpha/${CLI} doctor`,
+    `node ${typedWs}/alpha/${CLI} doctor`,
     ws,
     "ask",
   ],
@@ -483,7 +485,16 @@ const cases = [
   ...keywordCases,
 ];
 
-for (const [name, command, cwd, expected] of cases) {
+const quotedCases = [
+  [
+    "the workspace copy by quoted native path",
+    `node "${nativePath(`${ws}/${CLI}`)}" git check x`,
+    `${ws}/alpha`,
+    "pass",
+  ],
+];
+
+for (const [name, command, cwd, expected] of [...cases, ...quotedCases]) {
   test(`kit cli in bash: ${name}`, () => {
     assert.equal(shell(command, cwd), expected, command);
   });

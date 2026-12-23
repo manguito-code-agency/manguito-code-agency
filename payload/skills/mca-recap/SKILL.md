@@ -30,7 +30,11 @@ Recap, <start date> to today
 Next: nothing
 ```
 
+## Tracker
+
+Only for `week`, and only when `tracker.recapUpdates` is `true` in `.agents/kit.json`. After the reply's groups, ask which issue takes the weekly update (none: skip). Read `.agents/core/templates/tracker/calls.md` and call `comment` on it with the recap, without commit hashes or local paths. With `no tracker provider; skipped`, say nothing.
+
 ## Rules
 
-- Read only. Never write, fetch, commit or start an agent.
+- Read only. Never write, fetch, commit or start an agent. The one exception is the tracker comment of the Tracker section.
 - A step counts as finished only when its row says `done`; a commit alone is not a finished step.

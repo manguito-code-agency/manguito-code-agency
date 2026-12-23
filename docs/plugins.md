@@ -1,6 +1,6 @@
 # Plugin contracts
 
-A plugin is a separate git repository that adds roles, rules, skills, connectors, hooks or a provider to a workspace. This page holds the three contracts between the kit and a plugin: the manifest, discovery and the tracker staging area. `mca plugin` installs, lists, updates and removes them (section 3). It checks the plugin's requirements, stores and records the files, compiles its roles, rules, path rules, skills and connectors (see [Activation](#activation)), and wires its hooks and commands (see [Hooks and commands](#hooks-and-commands)). Providers are recorded and not called yet. `mca init`, `mca update` and `mca plugins` show a checkbox list of plugins (see [The list](#the-list)).
+A plugin is a separate git repository that adds roles, rules, skills, connectors, hooks or a provider to a workspace. This page holds the three contracts between the kit and a plugin: the manifest, discovery and the tracker staging area. `mca plugin` installs, lists, updates and removes them (section 3). It checks the plugin's requirements, stores and records the files, compiles its roles, rules, path rules, skills and connectors (see [Activation](#activation)), and wires its hooks and commands (see [Hooks and commands](#hooks-and-commands)). Providers are called through `mca.mjs provide` (see [`provides`](#provides)). `mca init`, `mca update` and `mca plugins` show a checkbox list of plugins (see [The list](#the-list)).
 
 A plugin never edits a core command or skill, ships no `node_modules`, and declares no dependencies.
 
@@ -143,7 +143,7 @@ A predicate is an object with exactly one key. The kit evaluates it locally befo
 | -------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `tool`   | `name`, `versionArg`, `min` | The kit runs `<name> <versionArg>` and compares the first `x.y[.z]` with `min`. `versionArg`: `--version`, `-version`, `version`, `-v`.                                        |
 | `auth`   | `name`, `check`             | `check` is an argument list whose first entry is the `name` of a `tool` requirement. Exit 0 means signed in.                                                                   |
-| `mcp`    | `connector`                 | `connector` is one the plugin contributes. The sign-in lives in the harness, so only the owner can confirm it.                                                                 |
+| `mcp`    | `connector`                 | `connector` is one the plugin contributes. The sign-in lives in the harness and happens after the install; the kit cannot check it.                                            |
 | `config` | `key`, `prompt`, `type`     | `type`: `choice` (with `choices`), `slug`, `url`, `email`, `text`. `max` optionally limits the length; `secure: true` on a `url` asks for https. The value is stored per user. |
 
 `secure` is allowed on `url` only and is off by default. With it an `http` address is accepted only for `localhost`, a private IPv4 address (`127.*`, `10.*`, `172.16.*` to `172.31.*`, `192.168.*`) or an IPv6 loopback or unique local address (`[::1]`, `[fc00::/7]`). A host name is not looked up, so any other name needs https. The value is checked when it is given: as a flag, as an answer or from the stored file.
@@ -152,21 +152,21 @@ Every kind also takes `os` (a list of `darwin`, `linux`, `win32`) and `when: { "
 
 When each kind is checked, and what that runs, is in [Requirements](#requirements).
 
-`tool`, `auth` and `mcp` take `help`, which the kit prints and never runs: `link` and `command` text per system (`darwin`, `linux`, `win32`, `any`), or per harness (`claude`, `antigravity`) for `mcp`.
+`tool`, `auth` and `mcp` take `help`, which the kit prints and never runs: `link` (one address starting with `https://`, without spaces or a sign-in) and `command` text per system (`darwin`, `linux`, `win32`, `any`), or per harness (`claude`, `antigravity`) for `mcp`.
 
 A tool with an installable command line is declared as `tool` plus `auth`, so one sign-in serves every harness. Use `mcp` only for a tool without one, or for an explicit fallback mode. Each harness then needs its own sign-in.
 
 ### `contributes`
 
-| Key                           | Value                                                                                                                                                         |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `roles`, `rules`, `pathRules` | `.md` paths; the file name may be `*.md`. `rules` are always loaded and count against the budget, `pathRules` load by path or on demand.                      |
-| `skills`                      | Skill folders; the last part may be `*`. A skill installs as `<plugin>-<skill>`.                                                                              |
-| `connectors`                  | Up to 16, each with a unique `name`, `type` and optional `when` and `deny`. `stdio`: `command`, `args` and `env`. `http`: an `https` `url` without a sign-in. |
-| `hooks`                       | Up to 32: `id`, `harness` (one of `harnesses`), `event`, `script`, optional `matcher` (tool names joined by `\|`, `*` or empty).                              |
-| `repoWrites`                  | Every `<repo>/` path the plugin writes inside child repositories. The consent screen shows them; without this key a plugin may not write there.               |
-| `commands`                    | `setup` and `test` scripts.                                                                                                                                   |
-| `roleUses`                    | What one of the plugin's own roles may use, keyed by role name. See below.                                                                                    |
+| Key                           | Value                                                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `roles`, `rules`, `pathRules` | `.md` paths; the file name may be `*.md`. `rules` are always loaded and count against the budget, `pathRules` load by path or on demand.                                       |
+| `skills`                      | Skill folders; the last part may be `*`. A skill installs as `<plugin>-<skill>`.                                                                                               |
+| `connectors`                  | Up to 16, each with a unique `name`, `type` and optional `when` and `deny`. `stdio`: `command`, `args` and `env`. `http`: a `url` starting with `https://`, without a sign-in. |
+| `hooks`                       | Up to 32: `id`, `harness` (one of `harnesses`), `event`, `script`, optional `matcher` (tool names joined by `\|`, `*` or empty).                                               |
+| `repoWrites`                  | Every `<repo>/` path the plugin writes inside child repositories. The consent screen shows them; without this key a plugin may not write there.                                |
+| `commands`                    | `setup` and `test` scripts.                                                                                                                                                    |
+| `roleUses`                    | What one of the plugin's own roles may use, keyed by role name. See below.                                                                                                     |
 
 Roles and skills may not reuse a core name, and a role may not take the name of a built-in agent of a harness (`claude`, `claude-code-guide`, `explore`, `fork`, `general-purpose`, `output-style-setup`, `plan`, `statusline-setup`). A skill installs as `<plugin>-<skill>`; its header is limited as described under [Text a harness reads](#text-a-harness-reads). A rule may not hold a managed-block marker. A connector with `when` may only read a `choice` setting.
 
@@ -208,6 +208,8 @@ The consent screen shows `role <role> may start: researcher (read-only, web)` an
 
 `{ "<kind>": { "script", "jobs" } }`. Providers run from kit 0.3.1, the release with the core command that calls them; an earlier kit installs the plugin and calls none. A plugin that relies on its provider sets `minKit` to `0.3.1` or newer.
 
+A core command calls a provider as `node .agents/core/bin/mca.mjs provide <kind> <job> [--in <json file>|-] [--result <json file>]`. `--in` holds the request, `-` reads it from standard input. `--result` holds `{ "entry", "ok", "response" or "error" }` (or `{ "entry", "result": { ... } }`) and is added to the request as `entry` and `result`. With no provider installed the command prints `no <kind> provider; skipped` and exits 0; with two of a kind, `kit.json` `plugins.providers.<kind>` names the one to run, and `mca plugins` asks once. The same trust and file checks as for a plugin command run first, then the script gets 30 seconds. SIGINT, SIGTERM and SIGHUP sent to the command also stop the script and its process group. `--in` and `--result` are read only as real files, never through a link. A call that ends `done`, `staged` or `unsupported` removes its request files named `tracker-*.json` or `notify-*.json` from `.agents/state/requests/`, and each such call also removes those older than a day. An `agent` call may not name a tool the plugin lists under the connector's `deny`. It names the connector by name only: until the owner approves the plugin's server in the harness, that name can reach a server of the same name the owner set up. A crash, a timeout or an unusable reply is `refused`, except for the tracker jobs `create`, `comment`, `progress`, `link-pr` and `move` without a result: the kit then writes a `provider-error` entry to the [staging area](#4-tracker-staging-area) and answers `staged`. The notify gate calls `notify send` with `{ "title", "message" }` when `gates.notify.command` is empty, does not wait and ignores the reply.
+
 | Kind      | Jobs                                                                                 |
 | --------- | ------------------------------------------------------------------------------------ |
 | `tracker` | `list`, `get`, `create`, `comment`, `progress`, `link-pr`, `move`, `pending`, `send` |
@@ -228,8 +230,13 @@ The script gets the job as its argument, the request as JSON on stdin and `MCA_P
 - A `create` that was already sent answers `done` with `data` of `{ "already": true, "id", "issue", "display", "target", "link" }`.
 - `pending` with `{ "entry" }` returns that entry in full with its `hash`, 64 hexadecimal characters.
 - `send` of an entry without a valid signature takes `{ "entry", "hash" }`, with the `hash` passed back as received. Show the entry to a person first. Every `provider-error` entry the kit writes is unsigned.
-- `pending` answers `done` with `data` of `{ "untrusted", "count", "entries", "unreadable", "unreadableCount" }`. Each entry has, among others, `entry`, `target`, `branch`, `display`, `detail`, `length` and `pr`. `entries` holds at most 100 rows and `count` gives the full number; `unreadable` holds at most 50.
-- `send` answers `done` with `data` of `{ "untrusted", "sent", "waiting", "waitingCount", "needsOwner", "needsOwnerCount", "unreadable", "unreadableCount", "remaining" }`, or `{ "busy": true, "sent": [] }` while another send holds the staging area. `waiting` holds at most 100 rows, `needsOwner` and `unreadable` at most 50 each, and the counts give the full numbers.
+- `pending` answers `done` with `data` of `{ "untrusted", "count", "entries", "unreadable", "unreadableCount" }`. `entries` holds at most 100 rows and `count` gives the full number; `unreadable` holds at most 50 `{ "entry", "why" }`.
+- A row of `entries`, `waiting` or `needsOwner` is `{ "n", "entry", "job", "issue", "reason", "tries", "created", "text", "length", "needsOwner" }`, with `display`, `target`, `repo`, `branch`, `pr`, `after` and `detail` when known. `text` is a preview. With `{ "entry" }` the row also has `title`, `body` and `hash`.
+- `send` takes `{}` (or `{ "n": "all" }`) for every entry the plugin may send on its own, `{ "n" }` for the row of that number, or `{ "entry" }`.
+- A row of `sent`, and the `data` of a write that ends `done`, is `{ "job", "issue", "display" }`, with `target`, `repo`, `branch`, `id` (a `create`), `link`, `pr`, `note` and `dropped` (why nothing was changed) when known. `display` is what a person writes: `#12` or `ENG-1`.
+- `list` answers `done` with `data` of `{ "untrusted", "issues" }`, each `{ "id", "title", "state", "stateKind", "assignee", "url", "labels" }`. `get` answers with `data` of `{ "untrusted", "issue" }`: the same keys plus `description` and `comments`, each `{ "id", "author", "created", "body", "url" }`. A command line back end adds `target`.
+- `truncated` (in `data` for `list`, in `data.issue` for `get`) says there may be more. `data.trimmed` says rows or comments were left out to keep the reply small.
+- `send` answers `done` with `data` of `{ "untrusted", "sent", "waiting", "waitingCount", "needsOwner", "needsOwnerCount", "unreadable", "unreadableCount", "remaining" }`, or `{ "busy": true, "sent": [] }` while another send holds the staging area. A `send` that brings the result of an `agent` call answers `refused` instead, so the request files stay and the same call can be repeated. `waiting` holds at most 100 rows, `needsOwner` and `unreadable` at most 50 each, and the counts give the full numbers.
 
 ### Text a harness reads
 
@@ -286,11 +293,12 @@ The plugin name is the manifest `name`; by convention the repository is `mca-plu
 - A repository counts as inside the organization only when GitHub's answer for it names that owner in `full_name`, and a commit only when the repository's tag listing has it on a release tag `vX.Y.Z`; any other commit, a pull request's included, is outside and the screen says it is on no release. Inside, the question defaults to yes and `--yes` installs. A repository named under the organization that GitHub cannot be asked about (rate limit, no network, server error) is not installed, and the line says when to try again. Anything else, including a local path and another source GitHub cannot confirm, defaults to no, the question says `from OUTSIDE the <org> organization`, and `--yes` also needs `--trust-plugin`.
 - `--trust-plugin` works only from your own terminal, and the guard asks before an agent runs `mca plugin add|update|remove`, `mca plugins`, or `init` and `update` with `--plugins` or `--trust-plugin`.
 - A plugin's hooks, commands and `stdio` servers run on your computer as you, without a sandbox, and the screen says so. What only the plugin claims (its description, a role's access level, `repoWrites`) is worded as a claim.
+- Plugin text on the screen is quoted wherever it could pass for the kit's own words, and help commands and links after it are labelled `<plugin> says`.
 - The screen lists for each role the tools it may use in plain words and whether it gets the workspace instructions, and the help commands of each requirement. Plugin text is wrapped with an indent no line of the kit has, and the manifest refuses invisible characters.
-- On update, a change of role powers, hooks, commands, connectors, requirements or their help asks again and is not applied under `--yes`; changed instructions and code are listed by file; a tag that moved or a commit on no release is named.
+- On update, a change of role powers, hooks, commands, connectors, requirements or their help asks again and is not applied under `--yes`; changed instructions and code are listed by file; a tag that moved or a commit on no release is named. What changed is decided from the recorded data, not from the printed lines. Only the parts that change are shown: every changed manifest key except `version` is also named, a new `minKit` is shown, and a plugin that starts to run code, or any change to what it adds or needs, is not applied under `--yes`. An update that changes only the version says so in one line.
 - Removing needs no review: `remove`, and an update that drops something, take the plugin's own server, role, hook and permission entries out even when `kit.json` or an overlay changed since the last `mca init`, and apply or seal nothing else. What cannot be taken out is named, and the command exits 1.
 - `mca update` runs the same update check for installed plugins. Offline or rate-limited it prints one line and does not fail; a release that needs a newer kit, or that no longer runs on this OS, keeps the installed one. It and the offer of new plugins cover the current workspace only, also with `--all`.
-- After `upgrade --rollback` to a kit older than a plugin's `minKit`, the plugin is not compiled and the sync says so in one line. Its files and record stay, and `mca upgrade` compiles it again.
+- `upgrade --rollback` to a release before 0.3.0 switches every plugin off in every workspace before the engine switches, whatever its `minKit` says: what it compiled and its lock entries are removed (edited files move to `.agents/.removed/`), while `.agents/plugins/<name>/` and its record stay. After a rollback to 0.3.0 or later, a plugin whose `minKit` is newer is not compiled and the sync says so in one line. In both cases `mca upgrade` compiles it again.
 - Under `--yes`, an update applies only to a plugin from the organization whose licence, contributions and requirements are unchanged; `--trust-plugin` lifts that.
 - Search calls only `api.github.com`, without a token, and caches the result for 10 minutes. Files are fetched with `git`. A registry set in an unreviewed `kit.json` is ignored.
 - Plain files only: links, submodules, executables, `node_modules`, names that differ only by case and frontmatter that declares hooks are refused, at most 500 files and 8 MiB. Hidden files and `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` are not stored.
@@ -311,7 +319,7 @@ The plugin name is the manifest `name`; by convention the repository is `mca-plu
 - a name already taken (role, skill, path rule, connector) refuses the install;
 - rules count against the always-on budget; over it, the install is refused and nothing changes;
 - `mca plugin remove` and `mca uninstall` take everything out again; files you edited move to `.agents/.removed/`;
-- providers are called from kit 0.3.1.
+- providers run through `mca.mjs provide` ([`provides`](#provides)).
 
 ### Hooks and commands
 
@@ -330,7 +338,7 @@ Before a script runs, the kit checks that the workspace is trusted, the lock is 
 
 Control and direction-changing characters are taken out of what passes, and each text starts with `[plugin <name>]`; a line of the plugin's own that starts with `[plugin ` loses that part. Permission decisions, blocks, `continue: false`, rewritten input or output and tool calls are dropped. `Stop` and `SubagentStop` context is dropped too, because it keeps the turn going.
 
-`node .agents/core/bin/mca.mjs plugin <name> <command> [args...]` runs a command of the manifest after the same checks, with your terminal attached, the extra arguments as written, no time limit and the script's exit code.
+`node .agents/core/bin/mca.mjs plugin <name> <command> [args...]` (or the engine path `node <engine>/current/bin/mca.mjs plugin <name> <command>` from inside the workspace, which forwards to the engine's core) runs a command of the manifest after the same checks, with your terminal attached, the extra arguments as written, no time limit and the script's exit code.
 
 A script gets your environment without loader variables (`NODE_OPTIONS`, `NODE_PATH`, `LD_*`, `DYLD_*`, `BASH_ENV`, `ENV` and the like), which would run other code inside it, without every `NODE_*` and `OPENSSL_*` variable and `SSLKEYLOGFILE`, and without names that hold another tool's secret (`TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASS`, `AUTH`, `COOKIE`, `CREDENTIAL`, `JWT`, `PAT` or `DSN` between `_`; password, passphrase, webhook and `_PWD` names such as `PGPASSWORD`, `MYSQL_PWD` or `SSHPASS`; the `AWS_` and `AZURE_` families; and any value that is an address with anything before an `@`, or that carries a password or token). This keeps secrets from being passed by accident; it is not a sandbox. The script runs as you and can read your files.
 
@@ -340,13 +348,13 @@ A script gets your environment without loader variables (`NODE_OPTIONS`, `NODE_P
 
 - `config` values are asked first, in the order listed, because `when` reads them. An update keeps the choices this workspace recorded (the values that select a connector) and the stored values that are still valid, and asks only for the rest. Only `--plugin-config` or your own answer changes a recorded choice, and the change is printed as `<plugin> <key>: <old> -> <new>`. `slug` is letters, digits, `-` and `_`; `url` is `http` or `https` without a sign-in, and with `secure` only https or a private address.
 - `tool` runs `<name> <versionArg>` and `auth` runs its `check` list. Exit 0 is needed for both.
-- `mcp` cannot be checked. Answering `r` says that you signed in; it is not recorded, so an update asks again.
+- `mcp` cannot be checked, and the server the plugin brings does not exist before the install, so nothing is asked about it. After the install, and after an update that adds or changes that server, the kit prints once how to sign in. `mca doctor` and `mca.mjs plugin <name> test` repeat the step, since the kit cannot see whether you did it.
 
 For an unmet requirement the kit prints its `help` for this system (or harness), never runs it, and asks `[r]e-check / [s]kip this plugin / [c]ancel all:`. Skip drops that plugin and the others go on. Cancel, or three unusable answers, writes nothing for any plugin.
 
-Without a person (`--yes`, or no terminal) nothing is asked. A plugin you named with an unmet requirement refuses the whole run and lists every missing one. `mca plugin update` without a name skips such a plugin, keeps the installed version and goes on. An `mcp` requirement is always unmet here.
+Without a person (`--yes`, or no terminal) nothing is asked. A plugin you named with an unmet requirement refuses the whole run and lists every missing one. `mca plugin update` without a name skips such a plugin, keeps the installed version and goes on. An `mcp` requirement counts as unmet here, because nobody would read the sign-in step: add such a plugin in your own terminal without `--yes`.
 
-`--plugin-config <plugin>.<key>=<value>` (repeatable, `add` and `update`) sets a value without asking. `update` applies it also when there is no newer release: requirements are checked with the new value and the connectors it selects are written. An unknown plugin or key, or an invalid value, is a usage error. It is stored only when that plugin is installed or updated. Without the flag, `add` uses a valid stored value, as `init`, the list and `update` do, and names the file it came from.
+`--plugin-config <plugin>.<key>=<value>` (repeatable, `add` and `update`) sets a value without asking. `update` applies it also when there is no newer release: requirements are checked with the new value and the connectors it selects are written. When the value switches on a connector or a tool check that was off, the kit shows it with its address or command and asks `Update <name>?` first; `--yes` answers it, and without a terminal or `--yes` nothing is written. The question comes after the last setting and before any check, and `plugin update <name>` with a setting that was not written exits 1. An unknown plugin or key, or an invalid value, is a usage error. It is stored only when that plugin is installed or updated. Without the flag, `add` uses a valid stored value, as `init`, the list and `update` do, and names the file it came from.
 
 How a check runs:
 
@@ -364,7 +372,7 @@ Writes that could not reach the tracker wait in `.agents/state/tracker/`, which 
 
 - `pending/<yyyy-mm-dd>-<issue|new>-<job>-<n>.md`: front matter with `job`, `issue` (an ID or `new`), `key` (job, issue, pull request and a hash of the text, so a write is not sent twice), `pr` (address or empty), `repo`, `branch`, `reason` (`offline`, `signed-out`, `permission`, `plan-limit`, `provider-error`), `tries`, `created`, `updated`, and `adapter` (which back end sends it), `target` (which project on that back end), `name` (the file's own name), `detail` (why it waits), `after` (the staged `create` it follows) and `sig`. The body is the text to send.
 - `done/<same name>`: the entry plus `sent` and `link` (the issue address).
-- `progress/<issue>.json`: `{ "commentId", "updated" }`, for the one progress comment of an issue.
+- `progress/<name>.json`: `{ "commentId", "updated" }`, for the one progress comment of an issue. A plugin may add keys, such as a signature. `<name>` is the issue, with the repo in front when numbers repeat between repos.
 
 `sig` is a signature over the entry, made with a key only the user can read. It covers the workspace's real path, so after the workspace is moved the waiting entries need the owner. An entry without a valid signature, every `provider-error` entry the kit writes among them, is sent only on request, with its `hash`.
 

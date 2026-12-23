@@ -28,6 +28,8 @@ import { makeTempDir } from "../helpers/temp-dir.mjs";
 import {
   capture,
   filledTemplate,
+  LINUX_AS_ROOT,
+  LINUX_BROWSER,
   makeReportWorkspace,
   page,
   PNG_URI,
@@ -259,8 +261,14 @@ test("the browser is started without the caller's secrets", async () => {
   });
   assert.equal(result.code, 0, result.err);
   const [{ options }] = result.calls;
-  assert.equal(options.env.SAMPLE_TOKEN, undefined);
-  assert.equal(options.env.PATH, process.env.PATH);
+  const passed = Object.fromEntries(
+    Object.entries(options.env).map(([name, value]) => [
+      name.toUpperCase(),
+      value,
+    ]),
+  );
+  assert.equal(passed.SAMPLE_TOKEN, undefined);
+  assert.equal(passed.PATH, process.env.PATH);
 });
 
 test("a margin with no closing head refuses like every other page", async () => {
@@ -341,7 +349,7 @@ for (const [name, options, message] of failingPages) {
 }
 
 test("Linux as root is refused before any spawn", async () => {
-  const result = await print({ platform: "linux", getuid: () => 0 });
+  const result = await print({ ...LINUX_AS_ROOT, browser: LINUX_BROWSER });
   assert.equal(result.code, 1);
   assert.match(result.err, /does not run as root on Linux/);
   assert.equal(result.calls.length, 0);

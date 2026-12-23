@@ -1,5 +1,11 @@
 const DRIVE = /^\/(?:cygdrive\/)?([A-Za-z])(?=\/|$)/;
 
+const BACKSLASHED_DRIVE = /^[A-Za-z]:\\/;
+
+export function slashedDrivePath(value) {
+  return BACKSLASHED_DRIVE.test(value) ? value.replaceAll("\\", "/") : value;
+}
+
 export function normalizeMsysPath(token, platform = process.platform) {
   if (platform !== "win32") return token;
   const match = DRIVE.exec(token);

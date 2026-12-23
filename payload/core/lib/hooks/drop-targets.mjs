@@ -34,6 +34,7 @@ const CLONE_VALUE_FLAGS = new Set([
   "--revision",
 ]);
 const UNNAMED = /[*?[{$`%!]/;
+const WILD = /[*?[]/;
 const CONTENTS = /(?:^|[/\\])(?:\.{1,2})?$/;
 
 function trimSlashes(text) {
@@ -44,10 +45,14 @@ function trimSlashes(text) {
   return text.slice(0, end);
 }
 
-export function plainLeaf(path) {
+function lastPart(path) {
   const trimmed = trimSlashes(path);
   const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  const leaf = trimmed.slice(slash + 1);
+  return trimmed.slice(slash + 1);
+}
+
+export function plainLeaf(path) {
+  const leaf = lastPart(path);
   if (leaf === "" || leaf === "." || leaf === "..") return null;
   return UNNAMED.test(leaf) ? null : leaf;
 }
@@ -100,16 +105,20 @@ function transferDrops(name, args) {
     folder === null && !linksHere ? operands.slice(0, -1) : operands;
   const writes = [target];
   const unnamed = [];
+  const patterns = [];
   const join = leafJoiner(target);
   for (const source of sources) {
     const leaf = plainLeaf(source);
+    if (leaf === null && WILD.test(lastPart(source))) {
+      patterns.push(join(lastPart(source)));
+    }
     if (leaf === null || CONTENTS.test(source)) unnamed.push(target);
     if (leaf === null) continue;
     const landed = join(leaf);
     writes.push(landed);
     unnamed.push(landed);
   }
-  return { writes, unnamed };
+  return { writes, unnamed, patterns };
 }
 
 function unpacked(folder, members) {

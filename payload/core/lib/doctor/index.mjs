@@ -8,6 +8,7 @@ import {
 import { checkMemory } from "./memory.mjs";
 import { checkPlugins } from "./plugins.mjs";
 import { checkPluginRequires } from "./plugin-requires.mjs";
+import { checkProviders } from "./providers.mjs";
 import { checkHelperMap, checkKitSkills } from "./kit-owned.mjs";
 import { checkLanes } from "./lanes.mjs";
 import { oneLine } from "./message.mjs";
@@ -40,6 +41,7 @@ export async function runWorkspaceChecks(ctx) {
   checkPathRules(add, ctx);
   checkPlugins(add, ctx);
   await checkPluginRequires(add, ctx);
+  checkProviders(add, ctx);
   checkKitSkills(add, ctx);
   checkHelperMap(add, ctx);
   checkMarkdown(add, ctx);

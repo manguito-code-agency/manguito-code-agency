@@ -4,7 +4,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { page, writeAt } from "../report/helpers.mjs";
+import {
+  LINUX_AS_ROOT,
+  LINUX_BROWSER,
+  page,
+  writeAt,
+} from "../report/helpers.mjs";
 import { APP, PAGE, ROUND, shoot } from "./helpers.mjs";
 
 const PREFIX = "network: open (--allow-network) ";
@@ -199,7 +204,10 @@ for (const [mode, message] of failures) {
 }
 
 test("Linux as root is refused before any spawn", async () => {
-  const result = await shoot({ platform: "linux", getuid: () => 0 });
+  const result = await shoot({
+    ...LINUX_AS_ROOT,
+    flags: { browser: LINUX_BROWSER },
+  });
   assert.equal(result.code, 1);
   assert.match(result.err, /^capture does not run as root on Linux/m);
   assert.equal(result.calls.length, 0);

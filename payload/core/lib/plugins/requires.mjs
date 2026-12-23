@@ -1,7 +1,12 @@
 import { isIPv4 } from "node:net";
 import { isUnprintable } from "../printable.mjs";
 import { CHECK_TIMEOUT_MS, resolveProgram, runProgram } from "./check-run.mjs";
-import { MANIFEST_LIMITS, SYSTEM_NAMES, UNPRINTABLE } from "./manifest.mjs";
+import {
+  MANIFEST_LIMITS,
+  SYSTEM_NAMES,
+  UNPRINTABLE,
+  isHelpLink,
+} from "./manifest.mjs";
 import { cleanText, compareVersions } from "./registry.mjs";
 import { asciiHosts, fit, fitAll } from "./screen.mjs";
 
@@ -23,14 +28,16 @@ export const CHOICE_QUESTION =
 
 const HARNESS_STEP = {
   claude: (connector) =>
-    `Claude Code: run /mcp and sign in to ${connector}, then answer r`,
+    `Claude Code: run /mcp in a new session and sign in to ${connector}`,
   antigravity: (connector) =>
-    `Antigravity: sign in to ${connector} in its MCP settings, then answer r`,
+    `Antigravity: sign in to ${connector} in its MCP settings`,
 };
+
+const PLAIN_NAME = /^[A-Za-z0-9 ._-]+$/;
 
 const LABELS = {
   tool: (item) => `${item.name} ${item.min} or newer`,
-  auth: (item) => item.name,
+  auth: ({ name }) => (PLAIN_NAME.test(name) ? name : JSON.stringify(name)),
   mcp: (item) => `sign-in for connector ${item.connector}`,
   config: (item) => `setting ${item.key}`,
 };
@@ -158,7 +165,12 @@ const CHECKS = {
     const ran = await runNamed(name, args, context);
     return ran.ok ? met : unmet(`not signed in: ${ran.reason}`);
   },
-  mcp: async () => unmet("only you can confirm a sign-in in your harness"),
+  mcp: async (_requirement, { installed }) =>
+    unmet(
+      installed
+        ? "the kit cannot check a harness sign-in, so update this plugin in your own terminal without --yes"
+        : "you sign in after the install, so run this in your own terminal without --yes",
+    ),
   async config(requirement, { values }) {
     const problem = configProblem(requirement, values[requirement.key]);
     return problem === null ? met : unmet(problem);
@@ -169,29 +181,46 @@ export function checkRequirement(requirement, context) {
   return CHECKS[requirement.kind](requirement, context);
 }
 
-function entryLines(entry) {
+function entryLines(entry, plugin) {
+  const link = entry?.link;
+  const address =
+    link === undefined || isHelpLink(link) ? link : JSON.stringify(link);
   return [
-    ["Link", entry?.link],
-    ["Run", entry?.command],
+    ["link", address],
+    ["run", entry?.command],
   ]
     .filter(([, text]) => text !== undefined)
-    .map(([label, text]) => `${label}: ${asciiHosts(cleanText(text, 300))}`);
+    .map(
+      ([label, text]) =>
+        `${plugin} says, ${label}: ${asciiHosts(cleanText(text, 300))}`,
+    );
 }
 
 export function settingFlag(plugin, { key, choices }) {
   return `--plugin-config ${plugin}.${key}=<${choices?.join("|") ?? "value"}>`;
 }
 
-export function helpLines(requirement, { plugin, platform, harnesses }) {
+export function helpLines(plugin, requirement, { platform, harnesses }) {
   const { kind, help } = requirement;
   if (kind === "config") {
     return [`Set it with ${settingFlag(plugin, requirement)}`];
   }
-  if (kind !== "mcp") return entryLines(help?.[platform] ?? help?.any);
+  if (kind !== "mcp") {
+    return entryLines(help?.[platform] ?? help?.any, plugin);
+  }
   return harnesses.flatMap((harness) => [
     HARNESS_STEP[harness](requirement.connector),
-    ...entryLines(help?.[harness]),
+    ...entryLines(help?.[harness], plugin),
   ]);
+}
+
+const isSignIn = (requirement) => requirement.kind === "mcp";
+
+export function signIns(requires, values, platform) {
+  const kept = effectiveValues(requires, values, platform);
+  return requires.filter(
+    (item) => isSignIn(item) && applies(item, kept, platform),
+  );
 }
 
 function unmetEntry(plugin, requirement, reason, platform) {
@@ -199,8 +228,7 @@ function unmetEntry(plugin, requirement, reason, platform) {
     requirement,
     label: requirementLabel(requirement),
     reason,
-    help: helpLines(requirement, {
-      plugin: plugin.name,
+    help: helpLines(plugin.name, requirement, {
       platform,
       harnesses: plugin.harnesses,
     }),
@@ -217,6 +245,7 @@ export async function findUnmet(plugin, context, { kinds } = {}) {
     const result = await checkRequirement(requirement, {
       ...context,
       values: plugin.values,
+      installed: plugin.previous !== undefined,
     });
     if (!result.ok) {
       found.push(unmetEntry(plugin, requirement, result.reason, platform));
@@ -280,30 +309,48 @@ async function guide(plugin, requirement, context) {
     for (const line of fitAll(help)) context.ui.out(line);
     const next = await chooseNext(context.ui);
     if (next !== "recheck") return { next, entry };
-    result = requirement.kind === "mcp" ? met : await attempt(undefined);
+    result = await attempt(undefined);
   }
   if (config) context.values[requirement.key] = result.value;
   return { next: "met" };
 }
 
-async function guidePlugin(plugin, context) {
-  const values = {};
-  for (const requirement of configsFirst(plugin.requires)) {
-    if (!applies(requirement, values, context.platform)) continue;
-    const outcome = await guide(plugin, requirement, { ...context, values });
+async function approves(plugin, values, { approve }) {
+  return approve === undefined || (await approve(plugin, values));
+}
+
+async function guideEach(plugin, requirements, context) {
+  for (const requirement of requirements) {
+    if (!applies(requirement, context.values, context.platform)) continue;
+    const outcome = await guide(plugin, requirement, context);
     if (outcome.next !== "met") return outcome;
   }
-  return { next: "met", values };
+  return { next: "met" };
+}
+
+async function guidePlugin(plugin, context) {
+  const values = {};
+  const within = { ...context, values };
+  const settings = plugin.requires.filter(isConfig);
+  const asked = await guideEach(plugin, settings, within);
+  if (asked.next !== "met") return asked;
+  if (!(await approves(plugin, values, context))) return { next: "declined" };
+  const checks = plugin.requires.filter(
+    (item) => !isConfig(item) && !isSignIn(item),
+  );
+  const checked = await guideEach(plugin, checks, within);
+  return checked.next === "met" ? { next: "met", values } : checked;
 }
 
 async function judgePlugin(plugin, context) {
-  const found = await findUnmet(plugin, context);
-  if (found.length > 0) return { next: "unmet", unmet: found };
   const values = effectiveValues(
     plugin.requires,
     plugin.values,
     context.platform,
   );
+  if (!(await approves(plugin, values, context))) return { next: "declined" };
+  const found = await findUnmet(plugin, context);
+  if (found.length > 0) return { next: "unmet", unmet: found };
   return { next: "met", values };
 }
 
@@ -320,6 +367,8 @@ export async function settleRequirements(plugins, context) {
       ready.push({ name, values: outcome.values });
     } else if (outcome.next === "cancel") {
       return { outcome: "cancelled", ready: [], skipped, refused };
+    } else if (outcome.next === "declined") {
+      continue;
     } else if (outcome.next === "skip") {
       skipped.push({ name, unmet: [outcome.entry] });
     } else {

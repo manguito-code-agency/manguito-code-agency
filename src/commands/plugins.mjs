@@ -13,13 +13,14 @@ import {
   inOrganization,
   installQuestion,
 } from "../../payload/core/lib/plugins/install.mjs";
+import { PROVIDER_JOBS } from "../../payload/core/lib/plugins/manifest.mjs";
+import { providersOf } from "../../payload/core/lib/plugins/provide.mjs";
 import { recommends } from "../../payload/core/lib/plugins/recommend.mjs";
 import {
   RegistryError,
   cleanText,
   parsePluginSpec,
 } from "../../payload/core/lib/plugins/registry.mjs";
-import { HIDDEN } from "../../payload/core/lib/printable.mjs";
 import {
   applies,
   effectiveValues,
@@ -30,6 +31,7 @@ import {
   settleRequirements,
   systemProblem,
 } from "../../payload/core/lib/plugins/requires.mjs";
+import { commandArgument } from "../output/shell-word.mjs";
 import { fit, screenWidth } from "../../payload/core/lib/plugins/screen.mjs";
 import {
   ask,
@@ -43,7 +45,9 @@ import {
   place,
   printConsent,
   printSetupHint,
+  printSignIn,
   recordDeclined,
+  recordProvider,
   remove,
   reply,
   revisionOf,
@@ -335,25 +339,19 @@ const leftOut = (name, reason, { lines = [], failed, refused } = {}) => ({
   refused: refused === true,
 });
 
-const PLAIN_WORD = /^[\w@%+=:,./~-]+$/;
-const HIDDEN_CHARS = new RegExp(HIDDEN.source, "gu");
-
-function shellWord(text, platform) {
-  const shown = text.replace(HIDDEN_CHARS, "");
-  if (PLAIN_WORD.test(shown)) return shown;
-  if (platform === "win32") return `"${shown}"`;
-  return `'${shown.replaceAll("'", `'\\''`)}'`;
-}
-
 function updateCommand(row, wanted, flags, platform) {
   const { record } = wanted.fetched;
   const outside = !inOrganization(record);
-  return [
+  const { word, note } = outside
+    ? commandArgument(row.spec, platform)
+    : { word: wanted.name, note: "" };
+  const command = [
     "run mca update --plugins",
-    outside ? shellWord(row.spec, platform) : wanted.name,
+    word,
     ...(outside ? ["--trust-plugin"] : []),
     ...flags,
   ].join(" ");
+  return `${command}${note}`;
 }
 
 async function unattended(tools, wanted, row) {
@@ -488,6 +486,7 @@ async function installAll(tools, results, options) {
       installed.push(wanted.name);
       recordDeclined(tools.openWorkspace, { drop: [wanted.name] });
       io.out(`Installed ${wanted.name} ${wanted.fetched.record.version}.`);
+      printSignIn(tools, wanted, values);
       printSetupHint(io, wanted.fetched.record);
       return null;
     });
@@ -550,6 +549,35 @@ function noteNotStored(io, openWorkspace, given, names) {
   for (const name of names) noteUnused({ io, openWorkspace }, given, name);
 }
 
+async function pickProviders(tools) {
+  const { io, openWorkspace } = tools;
+  for (const kind of Object.keys(PROVIDER_JOBS)) {
+    const session = openWorkspace();
+    const { platform } = place({ ...tools, session });
+    const records = providersOf(session.manifest.pluginList(), kind, platform);
+    const names = records.map((record) => record.name);
+    const kit = effectiveKit(session.ws, session.payloadRoot);
+    if (names.length < 2 || names.includes(kit.plugins?.providers?.[kind])) {
+      continue;
+    }
+    const listed = names.map((name, at) => `${at + 1}) ${name}`).join("  ");
+    const typed = (
+      await reply(
+        tools,
+        `More than one plugin provides ${kind}: ${listed}\nWhich one should the kit use?`,
+      )
+    ).trim();
+    const name =
+      names[Number(typed) - 1] ?? names.find((item) => item === typed);
+    if (name === undefined) {
+      io.out(`No ${kind} provider picked; run mca plugins to pick one.`);
+      continue;
+    }
+    recordProvider(openWorkspace, kind, name);
+    io.out(`The kit now uses ${name} for ${kind}.`);
+  }
+}
+
 export async function offerPlugins(ctx, io, openWorkspace, options) {
   const guidedRun = io.interactive && !options.yes;
   const canAsk = guidedRun && io.prompter !== null;
@@ -603,6 +631,7 @@ export async function offerPlugins(ctx, io, openWorkspace, options) {
     ...options,
     guided: guidedRun,
   });
+  if (guidedRun) await pickProviders(tools);
   return stuck.length > 0 ? 1 : code;
 }
 

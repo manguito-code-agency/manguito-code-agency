@@ -27,6 +27,14 @@ The owner types `/mca-draft [repo...]` or says "make a draft", "open a draft" or
 14. In the plan's `CHECKLIST.md`, set the `Draft PR` row to `done (<url>)`, or `done (<url>, gate red: <n> checks)`. Leave the manual-test row open. Move the Updated line.
 15. Reply with the shape below.
 
+## Tracker
+
+After step 1: only if a `.agents/plugins/*/mca-plugin.json` provides `tracker` (look, run nothing; else stay silent): run `node .agents/core/bin/mca.mjs provide tracker pending`; unless `done`, skip with one line why. Then read `.agents/core/templates/tracker/calls.md`. Then:
+
+- Issue: the branch's line in Branch IDs (calls.md), else one the owner confirms. With none, skip and add `No issue ID: not linked`.
+- Steps 12 and 13: the title ends with `(<display ID>)` (if open: `gh pr edit --title`, cleaned likewise) and the body has a `Refs <display ID>` line.
+- Once open: `link-pr` only.
+
 ## Reply
 
 ```
@@ -36,7 +44,7 @@ Pushed to: <remote> <redacted url>
 Next: test it, then /mca-ship
 ```
 
-Print the second line only when the gate was red. Name every `warn` the check printed.
+Second line only on a red gate. Name every `warn` the check printed.
 
 ## Rules
 
@@ -44,4 +52,4 @@ Print the second line only when the gate was red. Name every `warn` the check pr
 - Never `gh pr ready`, never request reviewers: a draft pings nobody.
 - Touch only pull requests the owner authored.
 - The message, title and body stay free of AI attribution. Message and body go through files, never through a shell line.
-- Never merge or rebase the base into the branch; say how far behind it is and stop there.
+- Never merge or rebase the base in; say how far behind and stop.

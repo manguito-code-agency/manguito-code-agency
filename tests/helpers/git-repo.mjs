@@ -51,6 +51,7 @@ export function commitIn(lane, message = "feat: x") {
 export function makeLaneWorld() {
   const world = makeGitWorld();
   const lanes = makeTempDir("mca-lanes-test-");
+  world.git("config", "core.autocrlf", "false");
   world.put(".gitignore", "node_modules/\n.env*\n");
   world.put("src/app.txt", "one\ntwo\nthree\n");
   world.git("add", "-A");

@@ -67,6 +67,8 @@
 .agents/skills/mca-handoff
 .agents/skills/mca-human-plan
 .agents/skills/mca-improve-design
+.agents/skills/mca-issue
+.agents/skills/mca-issues
 .agents/skills/mca-markup
 .agents/skills/mca-memory
 .agents/skills/mca-my-turn
@@ -80,6 +82,7 @@
 .agents/skills/mca-see-ya
 .agents/skills/mca-setup
 .agents/skills/mca-ship
+.agents/skills/mca-start
 .agents/skills/mca-status
 .agents/skills/mca-stop
 .agents/skills/mca-test
@@ -136,6 +139,8 @@
 .claude/skills/mca-handoff
 .claude/skills/mca-human-plan
 .claude/skills/mca-improve-design
+.claude/skills/mca-issue
+.claude/skills/mca-issues
 .claude/skills/mca-markup
 .claude/skills/mca-memory
 .claude/skills/mca-my-turn
@@ -149,6 +154,7 @@
 .claude/skills/mca-see-ya
 .claude/skills/mca-setup
 .claude/skills/mca-ship
+.claude/skills/mca-start
 .claude/skills/mca-status
 .claude/skills/mca-stop
 .claude/skills/mca-test

@@ -30,12 +30,13 @@ import {
   editsInPlace,
   programName,
 } from "./wrappers.mjs";
-import { normalizeMsysPath } from "./msys-paths.mjs";
+import { normalizeMsysPath, slashedDrivePath } from "./msys-paths.mjs";
 import {
   MAX_PATH_CHARS,
   NeedsConfirm,
   canonicalPath,
   createRealResolver,
+  composed,
   isInside,
   oversizedPaths,
   wildcardBase,
@@ -44,6 +45,7 @@ import {
   MAX_COMMAND_LENGTH,
   UnreadableBody,
   extractHeredocs,
+  PLAIN_VALUES,
 } from "./heredoc.mjs";
 import {
   LEAVES,
@@ -60,8 +62,11 @@ import {
 } from "./folder-fork.mjs";
 import { namesKitItem } from "./kit-names.mjs";
 import { variableReadings } from "./variables.mjs";
+import { createWideValues } from "./wide-values.mjs";
 import { planStructure } from "./keywords.mjs";
 import { readSubstitutions } from "./substitutions.mjs";
+import { unbrace } from "./brace-expansion.mjs";
+import { expandsDotfiles, patternList, spelledOut } from "./shell-patterns.mjs";
 import {
   Undecidable,
   joinedReadings,
@@ -131,6 +136,18 @@ const LOST_FOLDER =
   "Guard: this command changes a kit file or folder by a relative path, and the guard cannot tell which folder it runs in. Confirm it by hand.";
 const REARRANGED_ARGUMENTS =
   "Guard: a shell function here shifts or reshapes its arguments before running them, so the guard cannot tell what it runs. Confirm it by hand.";
+const UNFINISHED =
+  "Guard: the wildcards, brace lists or variables in this command are too much to check. Confirm it by hand.";
+const PATTERN_MS = 400;
+const EXTENDED_LIMIT = 2.6;
+const PATTERNED = /[*?[{`$]/;
+const BACKSLASHED_HOME = /^[A-Za-z]:\\/;
+const DRIVE_HOME_VALUES = Object.freeze({
+  ...PLAIN_VALUES,
+  path: slashedDrivePath,
+});
+const WILD_INIT =
+  "Guard: git init on a wildcard can turn a protected folder into a repository.";
 const unnamedDrop = (folder) =>
   `Guard: this writes files the guard cannot name into a kit folder (${folder}). Confirm it by hand.`;
 const UNREADABLE_HEREDOC =
@@ -152,9 +169,15 @@ const FULL_PHASES = { main: 2.2, plain: 2.4 };
 const KEYWORD_PHASES = { main: 2.4, plain: 2.6 };
 
 class TooComplex extends Error {}
+class PatternsSpent extends Error {}
+
+const POSIX_HOME = /^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
+const WINDOWS_HOME =
+  /^(?:~|\$HOME|\$\{HOME\}|\$USERPROFILE|\$\{USERPROFILE\})(?=[\\/]|$)/;
 
 function expandHome(token, home) {
-  return token.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, home);
+  const names = /^[A-Za-z]:/.test(home) ? WINDOWS_HOME : POSIX_HOME;
+  return token.replace(names, home);
 }
 
 function stripGlobTail(token) {
@@ -527,6 +550,7 @@ export function createShellChecker(
     deadlineMs = DEADLINE_MS,
     platform = process.platform,
     readHead = headBranch,
+    patterns = null,
   } = {},
 ) {
   const config = ctx.config;
@@ -538,6 +562,12 @@ export function createShellChecker(
   let heads = new Map();
   let disabledLeaves = new Set();
   let inPhantom = false;
+  let dotfiles = false;
+  let extended = false;
+  let driveHome = false;
+  let spent = 0;
+  let unfinished = false;
+  let cap = Infinity;
   let functionless = false;
   let stage = 0;
   let pending = new Set();
@@ -582,7 +612,9 @@ export function createShellChecker(
   function absolute(cwd, token) {
     tick();
     if (token.length > MAX_PATH_CHARS) throw new NeedsConfirm(PATH_TOO_LONG);
-    const abs = canonicalPath(resolve(cwd, native(token)), platform);
+    const abs = canonicalPath(resolve(cwd, native(token)), platform, {
+      brackets: extended,
+    });
     if (oversizedPaths([abs])) throw new NeedsConfirm(PATH_TOO_LONG);
     return abs;
   }
@@ -597,6 +629,62 @@ export function createShellChecker(
       (dir) => realNearest(dir),
     );
     return limits.dirs;
+  }
+
+  function patterned(run, fallback = null) {
+    if (!extended) return null;
+    const from = Date.now();
+    const meter = () => {
+      if (spent + Date.now() - from >= PATTERN_MS) throw new PatternsSpent();
+    };
+    try {
+      meter();
+      return run(meter);
+    } catch (error) {
+      if (!(error instanceof PatternsSpent)) throw error;
+      unfinished = true;
+      return fallback;
+    } finally {
+      spent += Date.now() - from;
+    }
+  }
+
+  function wildFile(abs, options = { dotfiles }) {
+    return patterned((meter) =>
+      patterns?.file(abs, { ...options, tick: meter }),
+    );
+  }
+
+  function wildFolder(abs) {
+    return patterned((meter) =>
+      patterns?.folder(abs, { dotfiles, tick: meter }),
+    );
+  }
+
+  function writeVerdict(cwd, path) {
+    const abs = absolute(cwd, path);
+    return blocking(readOnlyReason(abs)) ?? wildFile(abs) ?? null;
+  }
+
+  function carried(path, found) {
+    if (found === null || spelledOut(path, found.name)) return found;
+    return result("ask", found.message);
+  }
+
+  function kitFolder(abs) {
+    return (
+      kitFolderReason(abs, { ancestors: false }) ?? wildFolder(abs)?.message
+    );
+  }
+
+  function opened(readings) {
+    const found = new Set(readings);
+    for (const text of readings) {
+      const spread = unbrace(text, tick);
+      unfinished ||= spread.failed;
+      found.add(spread.text);
+    }
+    return [...found].slice(readings.length);
   }
 
   function removalDenied(token, cwd) {
@@ -661,6 +749,15 @@ export function createShellChecker(
     );
   }
 
+  function wildInit(target) {
+    if (noGitInit.length === 0) return null;
+    const found = patterned((meter) => {
+      const listed = patternList(noGitInit.map((root) => ({ root })));
+      return listed(target, { dotfiles, tick: meter });
+    });
+    return found ? result("block", WILD_INIT) : null;
+  }
+
   function initTarget(args, cwd) {
     let afterDashes = false;
     for (let i = 0; i < args.length; i += 1) {
@@ -721,12 +818,12 @@ export function createShellChecker(
     }
     if (sub === "init") {
       const target = realNearest(initTarget(args, cwd));
-      return noGitInit.includes(target)
+      return noGitInit.some((root) => composed(root) === composed(target))
         ? result(
             "block",
             "Guard: git init here would turn a protected folder into a repository.",
           )
-        : null;
+        : wildInit(target);
     }
     return null;
   }
@@ -739,24 +836,25 @@ export function createShellChecker(
 
   function checkUnnamed(folders, cwd) {
     return strictest(folders, (folder) => {
-      const inside = kitFolderReason(absolute(cwd, folder), {
-        ancestors: false,
-      });
+      const inside = kitFolder(absolute(cwd, folder));
       return inside ? result("ask", unnamedDrop(folder)) : null;
     });
   }
 
   function checkDrops(drops, cwd) {
-    const written = strictest(drops.writes, (path) =>
-      blocking(readOnlyReason(absolute(cwd, path))),
-    );
+    const written = strictest(drops.writes, (path) => writeVerdict(cwd, path));
     if (written?.action === "block") return written;
     return written ?? checkUnnamed(drops.unnamed, cwd);
   }
 
+  function checkSource(source, cwd) {
+    const base = blocking(kitFolderReason(absolute(cwd, wildcardBase(source))));
+    return base ?? wildFolder(absolute(cwd, source)) ?? null;
+  }
+
   function checkWrites(name, args, targets, cwd, known) {
     const sources = strictest(kitFolderSources(name, args), (source) =>
-      blocking(kitFolderReason(absolute(cwd, wildcardBase(source)))),
+      checkSource(source, cwd),
     );
     if (sources?.action === "block") return sources;
     const drops = dropTargets(name, args);
@@ -767,11 +865,14 @@ export function createShellChecker(
     else if (name === "sed" && editsInPlace(args)) {
       paths.push(...pathArguments(args).slice(1));
     }
-    const written = strictest(paths, (path) =>
-      blocking(readOnlyReason(absolute(cwd, path))),
-    );
+    const written = strictest(paths, (path) => writeVerdict(cwd, path));
     if (written?.action === "block") return written;
-    const unnamed = checkUnnamed(drops?.unnamed ?? [], cwd);
+    const unnamed =
+      checkUnnamed(drops?.unnamed ?? [], cwd) ??
+      strictest(drops?.patterns ?? [], (path) =>
+        carried(path, wildFile(absolute(cwd, path))),
+      );
+    if (unnamed?.action === "block") return unnamed;
     const lost =
       keywords &&
       !known &&
@@ -826,7 +927,7 @@ export function createShellChecker(
   function checkDownloads(name, args, cwd) {
     const saved = downloadTargets(name, withoutRedirects(args));
     return strictest(saved ?? [], (file) =>
-      onlyBlock(() => blocking(readOnlyReason(absolute(cwd, file)))),
+      onlyBlock(() => writeVerdict(cwd, file)),
     );
   }
 
@@ -999,7 +1100,9 @@ export function createShellChecker(
   }
 
   function checkSubstitutions(segment, states, depth, scope) {
-    const { bodies } = readSubstitutions(segment, tick);
+    const { bodies } = readSubstitutions(segment, tick, {
+      unescape: extended,
+    });
     const quoted = scope.quoted;
     const data =
       quoted?.literal.has(segment.trim()) && !quoted.code.includes(segment);
@@ -1027,33 +1130,80 @@ export function createShellChecker(
 
   function check(command, startCwd, depth = 0, known = true, outer = null) {
     const run = (text) => checkOne(text, startCwd, depth, known, outer);
-    const readings = joinedReadings(command);
-    const verdict =
-      readings.length === 1 ? run(command) : strictest(readings, run);
+    const joined = joinedReadings(command);
+    const before = { segments: limits.segments, tokens: limits.tokens };
+    let verdict = joined.length === 1 ? run(command) : strictest(joined, run);
     if (verdict?.action === "block" || plainSplit) return verdict;
-    const resolved = checkResolved(readings, run);
+    const braced = extended ? opened(joined) : [];
+    const spread = judgeApart(braced, run, before);
+    if (spread?.action === "block") return spread;
+    verdict ??= spread;
+    const resolved = checkResolved([...joined, ...braced], run);
     return resolved?.action === "block" ? resolved : (verdict ?? resolved);
+  }
+
+  function judgeApart(texts, run, from = limits) {
+    const { segments, tokens } = from;
+    const after = { segments: limits.segments, tokens: limits.tokens };
+    const verdict = strictest(texts, (text) => {
+      limits.segments = segments;
+      limits.tokens = tokens;
+      return fitting(() => run(text));
+    });
+    Object.assign(limits, after);
+    return verdict;
+  }
+
+  function fitting(run) {
+    try {
+      return run();
+    } catch (error) {
+      if (!extended) throw error;
+      if (error instanceof NeedsConfirm) return result("ask", error.message);
+      if (!(error instanceof TooComplex)) throw error;
+      unfinished = true;
+      return null;
+    }
+  }
+
+  function heredocValues() {
+    if (extended) return createWideValues();
+    return driveHome ? DRIVE_HOME_VALUES : undefined;
+  }
+
+  function recognised(command, startCwd, dialect) {
+    if (!command.includes("<<") || !BACKSLASHED_HOME.test(ctx.homedir)) {
+      return false;
+    }
+    driveHome = true;
+    try {
+      return reading(command, startCwd, dialect, PASSES) === null;
+    } finally {
+      driveHome = false;
+    }
+  }
+
+  function widerReadings(text) {
+    const values = createWideValues();
+    const found = variableReadings(text, ctx.homedir, tick, values);
+    unfinished ||= values.overflowed();
+    return found;
   }
 
   function checkResolved(readings, run) {
     const found = new Set();
     for (const text of readings) {
       const expanded = variableReadings(text, ctx.homedir, tick);
-      if (expanded === null) {
+      if (expanded === null && !extended) {
         return result("ask", TOO_MUCH_EXPANSION);
       }
-      for (const reading of expanded) found.add(reading);
+      const wider = extended ? widerReadings(text) : [];
+      for (const reading of [...(expanded ?? []), ...wider]) found.add(reading);
     }
-    if (found.size === 0) return null;
-    const { segments, tokens } = limits;
-    const verdict = strictest(found, (text) => {
-      limits.segments = segments;
-      limits.tokens = tokens;
-      return run(text);
-    });
-    limits.segments = segments;
-    limits.tokens = tokens;
-    return verdict;
+    const ordered = extended
+      ? [...found].sort((one, other) => one.length - other.length)
+      : found;
+    return judgeApart(ordered, run);
   }
 
   function checkOne(command, startCwd, depth, known, outer) {
@@ -1079,7 +1229,10 @@ export function createShellChecker(
       checkText(variant, startCwd, depth, known, outer);
     let variants;
     try {
-      variants = extractHeredocs(command, tick, { home: ctx.homedir });
+      variants = extractHeredocs(command, tick, {
+        home: ctx.homedir,
+        values: heredocValues(),
+      });
     } catch (error) {
       if (!(error instanceof UnreadableBody)) throw error;
       const verdict = strictest(error.variants, checkVariant);
@@ -1422,6 +1575,7 @@ export function createShellChecker(
     checkGit,
     checkKitCli,
     checkDownloads,
+    wildFile,
     findHint: FIND_NARROW,
     tick,
     settle: askOnConfirm,
@@ -1446,7 +1600,7 @@ export function createShellChecker(
 
   function judge(command, startCwd, dialect, started, phases) {
     limits = {
-      deadline: started + phases.main * deadlineMs,
+      deadline: Math.min(started + phases.main * deadlineMs, cap),
       segments: 0,
       tokens: 0,
       substituted: new Map(),
@@ -1464,7 +1618,7 @@ export function createShellChecker(
           command,
           startCwd,
           dialect,
-          started + phases.plain * deadlineMs,
+          Math.min(started + phases.plain * deadlineMs, cap),
         );
         if (plain !== null) return plain;
       }
@@ -1495,22 +1649,42 @@ export function createShellChecker(
     return verdict;
   }
 
-  return (command, startCwd, dialect = "bash") => {
+  function reading(command, startCwd, dialect, passes) {
     const started = Date.now();
-    heads = new Map();
     disabledLeaves = new Set();
     stage = 0;
     pending = new Set();
     const input = [command, startCwd, dialect, started];
+    let verdict = runPasses(...input, passes, null);
+    for (const next of [SUBSTITUTION_STAGE, FIND_STAGE]) {
+      if (verdict?.action === "block") break;
+      if (!pending.has(next)) continue;
+      stage = next;
+      verdict = runPasses(...input, PASSES.slice(1), verdict);
+    }
+    return verdict;
+  }
+
+  return (command, startCwd, dialect = "bash") => {
+    const started = Date.now();
+    extended = false;
+    spent = 0;
+    unfinished = false;
+    cap = Infinity;
+    dotfiles = expandsDotfiles(command);
+    heads = new Map();
     try {
-      let verdict = runPasses(...input, PASSES, null);
-      for (const next of [SUBSTITUTION_STAGE, FIND_STAGE]) {
-        if (verdict?.action === "block") break;
-        if (!pending.has(next)) continue;
-        stage = next;
-        verdict = runPasses(...input, PASSES.slice(1), verdict);
+      let plain = reading(command, startCwd, dialect, PASSES);
+      if (plain?.action === "block") return plain;
+      cap = started + EXTENDED_LIMIT * deadlineMs;
+      if (plain !== null && recognised(command, startCwd, dialect)) {
+        plain = null;
       }
-      return verdict;
+      if (!PATTERNED.test(command)) return plain;
+      extended = true;
+      const wider = reading(command, startCwd, dialect, PASSES.slice(1));
+      if (wider?.action === "block") return wider;
+      return plain ?? wider ?? (unfinished ? result("ask", UNFINISHED) : null);
     } finally {
       floor = false;
       keywords = false;

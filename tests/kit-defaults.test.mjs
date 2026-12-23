@@ -64,7 +64,17 @@ const valueCases = [
     { org: "manguito-code-agency", topic: "mca-plugin" },
   ],
   ["no declined plugins", kit.plugins.declined, []],
-  ["plugin keys", Object.keys(kit.plugins), ["registry", "declined"]],
+  [
+    "plugin keys",
+    Object.keys(kit.plugins),
+    ["registry", "declined", "providers"],
+  ],
+  ["no provider picked", kit.plugins.providers, {}],
+  [
+    "tracker extras off",
+    kit.tracker,
+    { parkIssues: false, deferredIssues: false, recapUpdates: false },
+  ],
   ["connectors disabled", kit.connectors.map((c) => c.enabled), [false]],
   [
     "state folders",

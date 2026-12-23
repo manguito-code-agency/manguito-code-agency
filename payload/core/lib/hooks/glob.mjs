@@ -32,7 +32,7 @@ function parseGroup(glob, start, inGroup) {
   return { options: [...done, ...alternative], next: i };
 }
 
-function expandBraces(glob) {
+export function expandGlob(glob) {
   try {
     return parseGroup(glob, 0, false).options;
   } catch (error) {
@@ -95,7 +95,7 @@ function matchTokens(tokens, text) {
 export function compileGlob(glob) {
   const cached = cache.get(glob);
   if (cached) return cached;
-  const alternatives = expandBraces(glob).map(tokenize);
+  const alternatives = expandGlob(glob).map(tokenize);
   const matcher = {
     test: (text) => alternatives.some((tokens) => matchTokens(tokens, text)),
   };

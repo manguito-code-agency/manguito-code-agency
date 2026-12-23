@@ -19,7 +19,7 @@ export const SYSTEM_NAMES = {
 const SYSTEMS = Object.keys(SYSTEM_NAMES);
 const VERSION_ARGS = ["--version", "-version", "version", "-v"];
 const CONFIG_TYPES = ["choice", "slug", "url", "email", "text"];
-const PROVIDER_JOBS = {
+export const PROVIDER_JOBS = {
   tracker: [
     "list",
     "get",
@@ -271,7 +271,7 @@ function predicates(value, key) {
 }
 
 function condition(value, key, configs) {
-  object(value, key, ["config", "is"]);
+  object(value, key, CONDITION_KEYS);
   const config = configs.get(value.config);
   if (config === undefined) {
     fail(`${key}.config`, "names no config requirement listed here");
@@ -280,6 +280,30 @@ function condition(value, key, configs) {
   if (config.type === "choice") {
     oneOf(value.is, `${key}.is`, config.choices);
   }
+}
+
+const HTTPS_ADDRESS = /^https:\/\/[^/\\]/;
+
+export function isHelpLink(text) {
+  if (/\s/.test(text) || !HTTPS_ADDRESS.test(text) || !URL.canParse(text)) {
+    return false;
+  }
+  const url = new URL(text);
+  return url.username === "" && !url.password;
+}
+
+export function addressProblem({ requires, contributes }) {
+  for (const [at, { url }] of (contributes.connectors ?? []).entries()) {
+    if (url === undefined || HTTPS_ADDRESS.test(url)) continue;
+    return `contributes.connectors[${at}].url: must start with https://`;
+  }
+  for (const [at, { help: entries = {} }] of requires.entries()) {
+    for (const [audience, { link }] of Object.entries(entries)) {
+      if (link === undefined || isHelpLink(link)) continue;
+      return `requires[${at}].help.${audience}.link: must be one address that starts with https://, without spaces or a sign-in`;
+    }
+  }
+  return null;
 }
 
 function help(value, key, audiences) {
@@ -296,6 +320,26 @@ function help(value, key, audiences) {
 }
 
 const OS_HELP = [...SYSTEMS, "any"];
+
+const SHARED_REQUIREMENT = ["os", "when"];
+const CONDITION_KEYS = ["config", "is"];
+const HOOK_KEYS = ["id", "harness", "event", "script"];
+const HOOK_OPTIONAL = ["matcher"];
+const CONNECTOR_KEYS = ["name", "type"];
+const CONNECTOR_OPTIONAL = ["when", "deny"];
+const PROVIDER_KEYS = ["script", "jobs"];
+const ROLE_USE_KEYS = ["helpers", "connectors"];
+const COMMAND_NAMES = ["setup", "test"];
+const TOP_KEYS = ["schema", "name", "version", "minKit", "harnesses"];
+const TOP_OPTIONAL = [
+  "description",
+  "license",
+  "recommend",
+  "systems",
+  "requires",
+  "contributes",
+  "provides",
+];
 
 const REQUIREMENTS = {
   tool: {
@@ -376,21 +420,19 @@ const REQUIREMENTS = {
   },
 };
 
+function optionalKeys({ help: audiences, optional = [] }) {
+  return [
+    ...SHARED_REQUIREMENT,
+    ...(audiences === undefined ? [] : ["help"]),
+    ...optional,
+  ];
+}
+
 function requirement(item, key, context) {
   if (!isPlainObject(item)) fail(key, "must be an object");
   oneOf(item.kind, `${key}.kind`, Object.keys(REQUIREMENTS));
   const spec = REQUIREMENTS[item.kind];
-  object(
-    item,
-    key,
-    ["kind", ...spec.required],
-    [
-      "os",
-      "when",
-      ...(spec.help === undefined ? [] : ["help"]),
-      ...(spec.optional ?? []),
-    ],
-  );
+  object(item, key, ["kind", ...spec.required], optionalKeys(spec));
   spec.check(item, key, context);
   if (Object.hasOwn(item, "os")) subset(item.os, `${key}.os`, SYSTEMS);
   if (Object.hasOwn(item, "when")) {
@@ -481,8 +523,8 @@ function connector(item, key, context) {
   object(
     item,
     key,
-    ["name", "type", ...spec.required],
-    ["when", "deny", ...(spec.optional ?? [])],
+    [...CONNECTOR_KEYS, ...spec.required],
+    [...CONNECTOR_OPTIONAL, ...(spec.optional ?? [])],
   );
   matching(item.name, `${key}.name`, CONNECTOR, "a connector name");
   if (isPrototypeName(item.name)) fail(`${key}.name`, "is a reserved name");
@@ -494,7 +536,7 @@ function connector(item, key, context) {
 }
 
 function hook(item, key, { harnesses }) {
-  object(item, key, ["id", "harness", "event", "script"], ["matcher"]);
+  object(item, key, HOOK_KEYS, HOOK_OPTIONAL);
   identifier(item.id, `${key}.id`);
   oneOf(item.harness, `${key}.harness`, harnesses);
   matching(item.event, `${key}.event`, EVENT, "a harness event name");
@@ -517,8 +559,10 @@ function named(value, key, each, field, max) {
 function roleUse(value, key, role, { connectors, denied }) {
   if (!ROLE_NAME.test(role)) fail(key, "is not a role name");
   if (ROLE_HELPERS.includes(role)) fail(key, "is the name of a helper");
-  const offered = role === GRANTED_CORE_ROLE ? [] : ["helpers"];
-  object(value, key, [], [...offered, "connectors"]);
+  const offered = ROLE_USE_KEYS.filter(
+    (name) => role !== GRANTED_CORE_ROLE || name !== "helpers",
+  );
+  object(value, key, [], offered);
   if (Object.keys(value).length === 0) fail(key, "must not be empty");
   if (Object.hasOwn(value, "helpers")) {
     subset(value.helpers, `${key}.helpers`, ROLE_HELPERS);
@@ -549,7 +593,7 @@ const CONTRIBUTIONS = {
   roleUses: (value, key, context) =>
     keyed(value, key, (item, at, role) => roleUse(item, at, role, context)),
   commands(value, key) {
-    object(value, key, [], ["setup", "test"]);
+    object(value, key, [], COMMAND_NAMES);
     for (const [name, file] of Object.entries(value)) {
       script(file, `${key}.${name}`);
     }
@@ -557,7 +601,7 @@ const CONTRIBUTIONS = {
 };
 
 function provider(value, key, jobs) {
-  object(value, key, ["script", "jobs"]);
+  object(value, key, PROVIDER_KEYS);
   script(value.script, `${key}.script`);
   subset(value.jobs, `${key}.jobs`, jobs);
 }
@@ -588,20 +632,7 @@ function connectorsOf(manifest) {
 }
 
 function check(manifest) {
-  object(
-    manifest,
-    "",
-    ["schema", "name", "version", "minKit", "harnesses"],
-    [
-      "description",
-      "license",
-      "recommend",
-      "systems",
-      "requires",
-      "contributes",
-      "provides",
-    ],
-  );
+  object(manifest, "", TOP_KEYS, TOP_OPTIONAL);
   oneOf(manifest.schema, "schema", [1]);
   identifier(manifest.name, "name");
   if (RESERVED_NAME.test(manifest.name)) fail("name", "is a reserved name");
@@ -649,6 +680,39 @@ function check(manifest) {
       provider(value, `provides.${kind}`, PROVIDER_JOBS[kind]);
     }
   }
+}
+
+const under = (prefix, keys) => keys.map((key) => `${prefix}.${key}`);
+
+export function manifestKeys() {
+  const requirementKeys = Object.entries(REQUIREMENTS).flatMap(([kind, spec]) =>
+    under(`requires.${kind}`, [
+      "kind",
+      ...spec.required,
+      ...optionalKeys(spec),
+    ]),
+  );
+  const connectorKeys = Object.entries(TRANSPORTS).flatMap(([type, spec]) =>
+    under(`contributes.connectors.${type}`, [
+      ...CONNECTOR_KEYS,
+      ...CONNECTOR_OPTIONAL,
+      ...spec.required,
+      ...(spec.optional ?? []),
+    ]),
+  );
+  return [
+    ...TOP_KEYS,
+    ...TOP_OPTIONAL,
+    ...requirementKeys,
+    ...under("contributes", Object.keys(CONTRIBUTIONS)),
+    ...connectorKeys,
+    ...under("contributes.hooks", [...HOOK_KEYS, ...HOOK_OPTIONAL]),
+    ...under("contributes.roleUses", ROLE_USE_KEYS),
+    ...under("contributes.commands", COMMAND_NAMES),
+    ...under("provides", Object.keys(PROVIDER_JOBS)),
+    ...under("provides.kind", PROVIDER_KEYS),
+    ...under("when", CONDITION_KEYS),
+  ];
 }
 
 function refusal(key, reason) {

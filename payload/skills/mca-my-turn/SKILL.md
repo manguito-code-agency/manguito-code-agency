@@ -19,7 +19,8 @@ The owner types `/mca-my-turn`.
    - Waiting on you: other checklist rows marked `waiting` on the owner.
    - Findings that need a call: `FINDINGS.md` Gap cards still `open`, with their `Decision needed`.
 4. Parked ideas: run `node .agents/core/bin/mca.mjs park list`.
-5. Reply with the shape below, leaving out empty groups. With every group empty, reply `Nothing is waiting on you.`
+5. Tracker: only if a `.agents/plugins/*/mca-plugin.json` provides `tracker` (look, run nothing; else stay silent): run `node .agents/core/bin/mca.mjs provide tracker pending`; unless `done`, skip with one line why. Then read `.agents/core/templates/tracker/calls.md`. Take `needsOwner` rows of `data.entries` and `data.unreadable`. Nothing else.
+6. Reply as below without empty groups. All empty: `Nothing is waiting on you.`
 
 ## Reply
 
@@ -28,6 +29,7 @@ The owner types `/mca-my-turn`.
 2. Tests: <topic>: <what to test> (<TESTING.md path>)
 3. Calls: <topic> <ID>: <decision needed>
 4. Parked: <n> ideas, newest first
+5. Tracker: #<n> <job> <issue>: <reason or detail> (/mca-issues pending)
 Next: <the one that blocks the most work>
 ```
 

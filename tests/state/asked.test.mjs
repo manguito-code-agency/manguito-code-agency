@@ -357,13 +357,13 @@ function recordPath(w) {
   return join(w.hooksDir, "asked", `${recordKey(SESSION, w.workspace)}.json`);
 }
 
-const goodBody = (w) =>
+const goodBody = (w, workspace = w.workspace) =>
   JSON.stringify({
     v: 1,
     intents: ["ship"],
     matched: { ship: "ship" },
     at: Date.now(),
-    workspace: w.workspace,
+    workspace,
   });
 
 const badRecords = [
@@ -381,10 +381,7 @@ const badRecords = [
   [
     "another workspace's record",
     (w) =>
-      writeFileSync(
-        recordPath(w),
-        goodBody(w).replace(w.workspace, join(w.workspace, "other")),
-      ),
+      writeFileSync(recordPath(w), goodBody(w, join(w.workspace, "other"))),
   ],
 ];
 

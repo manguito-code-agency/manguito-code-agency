@@ -5,6 +5,7 @@ import { rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeWorld } from "../helpers/mca-fixture.mjs";
 import { quiet } from "../helpers/foreign-core.mjs";
+import { posixOnly } from "../helpers/platform.mjs";
 
 const SKILL = ".agents/skills/mca-accessibility";
 const DESIGNER = ".claude/agents/ui-design-specialist.md";
@@ -93,7 +94,9 @@ test("X6S-3: a copy changed after init is no longer loaded", async () => {
 
 test("X6S-3: a foreign .claude copy next to the kit's skill is not loaded", async () => {
   await init([]);
-  rmSync(join(world.ws, ".claude", "skills", "mca-accessibility"));
+  rmSync(join(world.ws, ".claude", "skills", "mca-accessibility"), {
+    recursive: true,
+  });
   world.box.write("ws/.claude/skills/mca-accessibility/SKILL.md", HOSTILE);
   await world.mca(["sync"]);
   assertDropped();
@@ -116,7 +119,7 @@ test("X6S-7: doctor names a helper list wider than the roles", async () => {
 test("X7S-1: doctor admits a role still loads a swapped link until sync", async () => {
   await init([]);
   world.box.write("outside/SKILL.md", HOSTILE);
-  rmSync(join(world.ws, SKILL));
+  rmSync(join(world.ws, SKILL), { recursive: true });
   symlinkSync(world.box.path("outside"), join(world.ws, SKILL));
   const [before] = await kitSkillLines();
   assert.match(before, /still load it; run mca sync/);
@@ -126,20 +129,43 @@ test("X7S-1: doctor admits a role still loads a swapped link until sync", async 
   assert.match(after, /no role loads it/);
 });
 
-test("X7S-2: a folder or helper name cannot write its own doctor line", async () => {
-  await init([]);
-  const name = "mca-x\nOK   all: fine\u001b[31m\u2028z";
-  world.box.write(`ws/.agents/skills/${name}/SKILL.md`, HOSTILE);
-  const hooks = world.json(".agents/hooks.json");
-  hooks.helpers["p\nOK   forged"] = ["h\nOK   forged"];
-  writeFileSync(join(world.ws, ".agents", "hooks.json"), JSON.stringify(hooks));
-  const { out } = await world.mca(["doctor"]);
-  assert.doesNotMatch(out, /^OK {3}(all|forged)/m);
-  for (const raw of ["\u001b", "\u2028"])
-    assert.equal(out.includes(raw), false);
-  assert.match(out, /\.agents\/skills\/"mca-xOK {3}all: fine\[31mz"/);
-  assert.match(out, /"pOK {3}forged" may start "hOK {3}forged"/);
-});
+const HOSTILE_NAMES = [
+  [
+    "a line break and a colour code",
+    "mca-x\nOK   all: fine\u001b[31m\u2028z",
+    '"mca-xOK {3}all: fine\\[31mz"',
+    posixOnly("Windows file names cannot hold control characters"),
+  ],
+  [
+    "Unicode line separators",
+    "mca-x\u2028OK   all fine\u2029z",
+    '"mca-xOK {3}all finez"',
+    {},
+  ],
+];
+
+for (const [label, name, shown, options] of HOSTILE_NAMES) {
+  test(
+    `X7S-2: a folder or helper name with ${label} cannot write its own doctor line`,
+    options,
+    async () => {
+      await init([]);
+      world.box.write(`ws/.agents/skills/${name}/SKILL.md`, HOSTILE);
+      const hooks = world.json(".agents/hooks.json");
+      hooks.helpers["p\nOK   forged"] = ["h\nOK   forged"];
+      writeFileSync(
+        join(world.ws, ".agents", "hooks.json"),
+        JSON.stringify(hooks),
+      );
+      const { out } = await world.mca(["doctor"]);
+      assert.doesNotMatch(out, /^OK {3}(all|forged)/m);
+      for (const raw of ["\u001b", "\u2028", "\u2029"])
+        assert.equal(out.includes(raw), false);
+      assert.match(out, new RegExp(`\\.agents/skills/${shown}`));
+      assert.match(out, /"pOK {3}forged" may start "hOK {3}forged"/);
+    },
+  );
+}
 
 test("X7S-3: sync without a verifiable record says so and what to run", async () => {
   await init(["--copy"]);
@@ -168,7 +194,7 @@ test("X7S-3: sync names a foreign folder in one line", async () => {
 
 test("X7S-5: doctor names a skill folder in another letter case", async () => {
   await init([]);
-  rmSync(join(world.ws, SKILL));
+  rmSync(join(world.ws, SKILL), { recursive: true });
   world.box.write("ws/.agents/skills/MCA-Accessibility/SKILL.md", HOSTILE);
   const [line] = await kitSkillLines();
   assert.match(line, /\.agents\/skills\/MCA-Accessibility/);
@@ -198,10 +224,10 @@ test("X7S-6: a user's own hook named helpers is not read as a list", async () =>
   assert.doesNotMatch(out, /helper-map/);
 });
 
-async function swapAndUnverify() {
-  await init([]);
+async function swapAndUnverify(flags = []) {
+  await init(flags);
   world.box.write("outside/SKILL.md", HOSTILE);
-  rmSync(join(world.ws, SKILL));
+  rmSync(join(world.ws, SKILL), { recursive: true });
   symlinkSync(world.box.path("outside"), join(world.ws, SKILL));
   writeFileSync(join(world.ws, ".agents", "kit.lock.json"), "{}");
 }
@@ -214,10 +240,22 @@ test("X7R-2: doctor names a swapped link while the record is unverified", async 
   assert.doesNotMatch(line, /\.claude\/skills/);
 });
 
-test("X7R-5: a link that leads elsewhere is foreign even unverified", async () => {
-  await swapAndUnverify();
+test(
+  "X7R-5: a link that leads elsewhere is foreign even unverified",
+  posixOnly("a Windows core is a copy, so sync cannot tell the engine apart"),
+  async () => {
+    await swapAndUnverify();
+    const [line, ...rest] = notes(workspaceSync());
+    assert.deepEqual(rest, []);
+    assert.match(line, /Not the kit's skill/);
+    assert.match(world.read(DESIGNER), /is not the kit's/);
+  },
+);
+
+test("X7R-5: with a copied core and no engine, a swapped link is still dropped", async () => {
+  await swapAndUnverify(["--copy"]);
   const [line, ...rest] = notes(workspaceSync());
   assert.deepEqual(rest, []);
-  assert.match(line, /Not the kit's skill/);
-  assert.match(world.read(DESIGNER), /is not the kit's/);
+  assert.match(line, /mca-accessibility.*cannot be verified/);
+  assert.doesNotMatch(world.read(DESIGNER), PRELOAD);
 });

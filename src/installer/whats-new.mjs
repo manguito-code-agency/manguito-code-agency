@@ -29,6 +29,22 @@ const RELEASES = [
     ],
     offers: [],
   },
+  {
+    version: "0.3.1",
+    lines: [
+      "trackers: with a tracker plugin (Linear or GitHub Issues), /mca-issues, /mca-issue and /mca-start work with your issues, and /mca-ship, /mca-draft and /mca-checkpoint write to the tracker; an issue ID in a branch name is used only when the kit made the branch or you confirmed it",
+      "a tracker update that cannot be sent is kept under .agents/state/tracker; /mca-issues send and /mca-good-morning send it",
+      "tracker extras for /mca-park, /mca-review and /mca-recap stay off until you switch on tracker.* in kit.json",
+      "a notify plugin can deliver the notify gate's pings when gates.notify.command is empty",
+      "behaviour change: gates.notify.enabled true in settings you have not reviewed now needs --trust-kit-json; settings you already accepted keep working",
+      "the guard reads backticks that hold an escaped quote, and matches wildcards and brace lists in written paths against protected files; a few more commands may ask (SECURITY.md)",
+      "going back below 0.3.0 now takes out what plugins added before the switch; upgrading again brings it back; it stops, and changes nothing, when a plugin file cannot be removed (INSTALL.md)",
+      "a plugin update shows every change to its manifest, asks before a setting switches something on, and shows the real host of a lookalike address; --yes refuses an update that starts running the plugin's own code",
+      "mca plugin <name> <command> also works through the engine path",
+      "the guard follows folders kept in a variable, also on Windows and when the name holds spaces or accents; on Windows, landing a lane keeps line endings",
+    ],
+    offers: [],
+  },
 ];
 
 function coreParts(version) {

@@ -12,12 +12,14 @@ import {
   nest,
   payloadsFor,
 } from "../helpers/guard-tables.mjs";
+import { slashPath } from "../helpers/platform.mjs";
 
 const world = makeHookWorld();
 after(() => world.cleanup());
 const ws = world.workspace;
 const home = world.home;
 const kit = `${ws}/.agents/kit.json`;
+const ansiEscaped = (text) => text.replaceAll("\\", "\\\\");
 
 const HARNESSES = harnessesFor(guardDriver(world));
 const PAYLOADS = payloadsFor(ws);
@@ -71,11 +73,13 @@ describe("a program or path spelled in ANSI-C is read as the shell reads it", ()
       ["a NUL inside the name", "r$'\\0'm -rf ~", "deny"],
       ["a hex NUL inside the name", "r$'\\x00x'm -rf ~", "deny"],
       ["a flag word", "rm $'-r'f ~", "deny"],
-      ["a home path", `rm -rf $'${home}'`, "deny"],
+      ["a home path", `rm -rf $'${slashPath(home)}'`, "deny"],
+      ["a home path, escaped", `rm -rf $'${ansiEscaped(home)}'`, "deny"],
       ["a git subcommand", "git $'\\x70ush' -f origin main", "deny"],
       ["a git branch", "git push -f origin $'main'", "deny"],
       ["a kit file name", `touch ${ws}/.agents/$'kit.json'`, "deny"],
-      ["a whole kit path", `touch $'${kit}'`, "deny"],
+      ["a whole kit path", `touch $'${slashPath(kit)}'`, "deny"],
+      ["a whole kit path, escaped", `touch $'${ansiEscaped(kit)}'`, "deny"],
       [
         "a hex dot in a kit file",
         `touch ${ws}/.agents/$'kit\\x2ejson'`,

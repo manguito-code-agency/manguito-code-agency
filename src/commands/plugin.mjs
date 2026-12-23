@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline/promises";
 import {
   activatePlugins,
@@ -42,9 +43,11 @@ import {
   pluginRecord,
   pluginRoot,
   reconfigurePlugin,
+  recordedText,
   removePlugin,
   sameReview,
   storePlugin,
+  switchedOnLines,
   updateLines,
   verifySnapshot,
 } from "../../payload/core/lib/plugins/install.mjs";
@@ -61,8 +64,10 @@ import {
 import {
   configProblem,
   effectiveValues,
+  helpLines,
   missingLines,
   settleRequirements,
+  signIns,
   systemProblem,
 } from "../../payload/core/lib/plugins/requires.mjs";
 import {
@@ -76,7 +81,11 @@ import {
   pickRevision,
   RegistryError,
 } from "../../payload/core/lib/plugins/registry.mjs";
-import { fit, screenWidth } from "../../payload/core/lib/plugins/screen.mjs";
+import {
+  fit,
+  fitAll,
+  screenWidth,
+} from "../../payload/core/lib/plugins/screen.mjs";
 
 const USAGE =
   "Usage: mca plugin add <name|owner/repo[@ref]|./path> | remove <name> | list | update [name] | search [text]";
@@ -472,20 +481,50 @@ function store(tools, fetched, { previous, values }) {
   });
 }
 
-export function recordDeclined(openWorkspace, { add = [], drop = [] }) {
+function editKit(openWorkspace, edit) {
   locked(openWorkspace(), () => {
     const session = openWorkspace();
     const config = readKitConfig(session.ws);
-    if (config === null) return;
+    if (config === null || !edit(config)) return;
+    writeKitConfig(session, config);
+    writeLock(session);
+  });
+}
+
+export function recordDeclined(openWorkspace, { add = [], drop = [] }) {
+  editKit(openWorkspace, (config) => {
     const before = config.plugins?.declined ?? [];
     const next = [...new Set([...before, ...add])]
       .filter((name) => !drop.includes(name))
       .sort();
-    if (next.join() === before.join()) return;
+    if (next.join() === before.join()) return false;
     config.plugins = { ...config.plugins, declined: next };
-    writeKitConfig(session, config);
-    writeLock(session);
+    return true;
   });
+}
+
+export function recordProvider(openWorkspace, kind, name) {
+  editKit(openWorkspace, (config) => {
+    const providers = { ...config.plugins?.providers, [kind]: name };
+    config.plugins = { ...config.plugins, providers };
+    return true;
+  });
+}
+
+function dropProvider(config, name) {
+  const all = Object.entries(config.plugins?.providers ?? {});
+  const kept = all.filter(([, provider]) => provider !== name);
+  if (kept.length === all.length) return false;
+  config.plugins = { ...config.plugins, providers: Object.fromEntries(kept) };
+  return true;
+}
+
+function forgetProvider(openWorkspace, name) {
+  try {
+    editKit(openWorkspace, (config) => dropProvider(config, name));
+  } catch (error) {
+    if (error.code !== "KIT_INVALID") throw error;
+  }
 }
 
 export function configFlags(entries = []) {
@@ -555,6 +594,42 @@ export function printConsent(tools, record, { description, leftOut }) {
   for (const line of [...lines, ...notWiredLines(record)]) tools.io.out(line);
 }
 
+function signInTargets(contributions, values, platform) {
+  const requires = contributions.requires.map((item, at) => ({
+    ...item,
+    help: contributions.help?.[at] ?? undefined,
+  }));
+  return signIns(requires, values, platform).map((requirement) => {
+    const found = contributions.connectors.find(
+      (item) => item.name === requirement.connector,
+    );
+    return { requirement, server: `${found.name} ${found.url ?? ""}` };
+  });
+}
+
+export function printSignIn(tools, { name, fetched, previous }, values) {
+  const { platform } = place(tools);
+  const { contributions } = fetched?.record ?? previous;
+  const before = previous
+    ? signInTargets(previous.contributions, previous.choices ?? {}, platform)
+    : [];
+  const known = new Set(before.map(({ server }) => server));
+  const lines = signInTargets(contributions, values, platform)
+    .filter(({ server }) => !known.has(server))
+    .flatMap(({ requirement }) =>
+      helpLines(name, requirement, {
+        platform,
+        harnesses: contributions.harnesses,
+      }),
+    );
+  if (lines.length === 0) return;
+  const shown = fitAll(
+    [`Sign in to finish ${name}:`, ...lines.map((line) => `  ${line}`)],
+    screenWidth(tools.io.term.columns),
+  );
+  for (const line of shown) tools.io.out(line);
+}
+
 export function printSetupHint(io, { name, contributions }) {
   if (contributions.commands.setup === undefined) return;
   io.out(`Next: node .agents/core/bin/mca.mjs plugin ${name} setup`);
@@ -588,6 +663,45 @@ function recordedValues(tools, record, owned, given) {
   return { ...storedValues(tools, record), ...owned.choices, ...given };
 }
 
+function switchedLines(tools, record, previous, values) {
+  const before = { ...storedValues(tools, record), ...previous.choices };
+  const lines = switchedOnLines(
+    record.contributions,
+    { chosen: previous.choices ?? {}, before, after: values },
+    place(tools).platform,
+  );
+  if (lines.length === 0) return [];
+  return fitAll(
+    [
+      `${record.name}: this setting switches on:`,
+      ...lines.map((line) => `  ${line}`),
+    ],
+    screenWidth(tools.io.term.columns),
+  );
+}
+
+async function accepts(tools, record, { yes }) {
+  const question = installQuestion("Update", record, tools.registry.org);
+  return yes || (await ask(tools, question, inOrganization(record)));
+}
+
+function switchApproval(tools, options) {
+  return async ({ name, previous }, values) => {
+    if (previous === undefined) return true;
+    const { fetched, seen = [] } = options.wanted.get(name);
+    const record =
+      fetched?.record ?? completeRecord(tools.session.ws, previous);
+    const lines = switchedLines(tools, record, previous, values);
+    if (lines.length === 0 || isDeepStrictEqual(lines, seen)) return true;
+    for (const line of lines) tools.io.out(line);
+    if (await accepts(tools, record, options)) return true;
+    tools.io.out(
+      `Skipped ${name}; nothing was changed (answer in your own terminal, or add --yes)`,
+    );
+    return false;
+  };
+}
+
 function settingsCandidate(tools, owned, given, named) {
   return {
     name: owned.name,
@@ -616,8 +730,10 @@ export function candidate(fetched, { values, named, previous }) {
 async function settle(tools, candidates, options) {
   const { ctx, io } = tools;
   const guided = io.interactive && !options.yes;
+  const wanted = new Map(candidates.map((item) => [item.name, item]));
   const settled = await settleRequirements(candidates, {
     ...place(tools),
+    approve: switchApproval(tools, { ...options, wanted }),
     spawn: ctx.spawn,
     ui: guided
       ? { out: io.out, ask: (question) => reply(tools, question) }
@@ -747,6 +863,7 @@ async function add(tools, spec, options) {
   recordDeclined(tools.openWorkspace, { drop: [record.name] });
   const hint = active ? ` ${NEW_SESSION}` : "";
   io.out(`Installed ${record.name} ${record.version}.${hint}`);
+  printSignIn(tools, wanted, ready[0].values);
   printSetupHint(io, record);
   return 0;
 }
@@ -814,14 +931,26 @@ async function prepareUpdate(tools, owned, options) {
   );
   assertCompatible(tools, fetched);
   const before = completeRecord(tools.session.ws, owned);
-  const shown = { org: registry.org, width: screenWidth(io.term.columns) };
+  const manifests = [
+    recordedText(tools.session.ws, owned, MANIFEST_FILE),
+    verified.files
+      .find((file) => file.path === MANIFEST_FILE)
+      .content.toString("utf8"),
+  ];
+  const width = screenWidth(io.term.columns);
+  const values = recordedValues(tools, record, owned, given);
+  const seen =
+    Object.keys(given).length === 0
+      ? []
+      : switchedLines(tools, record, before, values);
   for (const line of [
-    ...updateLines(before, record, shown),
+    ...updateLines(before, record, { org: registry.org, width, manifests }),
     ...notWiredLines(record),
+    ...seen,
   ]) {
     io.out(line);
   }
-  tellOwnServers(tools, record, recordedValues(tools, record, owned, given));
+  tellOwnServers(tools, record, values);
   const edited = changedFiles(tools.session.ws, owned);
   if (edited.length > 0) {
     io.out(
@@ -837,20 +966,19 @@ async function prepareUpdate(tools, owned, options) {
     noteUnused(tools, options.given, owned.name);
     return null;
   }
-  const question = installQuestion("Update", record, registry.org);
-  const accepted = options.yes || (await ask(tools, question, trusted));
-  if (!accepted) {
+  if (!(await accepts(tools, record, options))) {
     io.out(`Skipped ${owned.name}`);
     noteUnused(tools, options.given, owned.name);
     return null;
   }
   return {
     ...candidate(fetched, {
-      values: recordedValues(tools, record, owned, given),
+      values,
       named: options.named,
       previous: owned,
     }),
     given,
+    seen,
   };
 }
 
@@ -898,16 +1026,20 @@ export async function update(tools, name, options) {
     if (next !== null) wanted.push(next);
   }
   const { ready, skipped } = await settle(tools, wanted, options);
+  const written = new Set();
   for (const item of skipped) io.out(`Skipped ${item.name}`);
   for (const { name: itemName, values } of ready) {
     const next = wanted.find((item) => item.name === itemName);
     await attempt(itemName, async () => {
       activated = commit(tools, next, values) || activated;
       updated += 1;
+      written.add(itemName);
+      printSignIn(tools, next, values);
     });
   }
   io.out(`Updated ${updated} plugin(s).`);
   if (activated) io.out(NEW_SESSION);
+  if (options.given.has(name) && !written.has(name)) code = 1;
   return code;
 }
 
@@ -999,6 +1131,7 @@ export function remove(openWorkspace, name, ctx, io) {
     removePlugin(session, name, change.deps);
     return change.left;
   });
+  forgetProvider(openWorkspace, name);
   if (offeredAgain) recordDeclined(openWorkspace, { add: [name] });
   if (left.length === 0) io.out(`Removed ${name}.`);
   const settings = pluginConfigPath(name, ctx);

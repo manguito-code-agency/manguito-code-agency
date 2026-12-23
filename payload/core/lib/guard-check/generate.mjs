@@ -1,6 +1,6 @@
 import { GENERATOR_TABLES } from "./tables.mjs";
 
-function mulberry32(seed) {
+export function mulberry32(seed) {
   let state = seed >>> 0;
   return () => {
     state = (state + 0x6d2b79f5) >>> 0;

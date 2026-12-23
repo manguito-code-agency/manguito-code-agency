@@ -8,28 +8,36 @@ import { parseJsonObject } from "../json-object.mjs";
 import { readVerifiedLock } from "../lock-verify.mjs";
 import { stripUnprintable } from "../printable.mjs";
 import { endTree } from "./check-run.mjs";
-import { pluginConfigPath } from "./config-store.mjs";
+import { pluginConfigPath, readPluginConfig } from "./config-store.mjs";
 import { recordedProblem } from "./contributions.mjs";
 import { pluginEnv } from "./env.mjs";
 import { isWiredHook } from "./hook-events.mjs";
 import { filterHookOutput } from "./hook-output.mjs";
 import { changedFiles, pluginRoot } from "./install.mjs";
+import { helpLines, signIns } from "./requires.mjs";
 
 const HOOK_DEADLINE_MS = 4_000;
 const HOOK_OUTPUT_LIMIT = 65_536;
 const INPUT_LIMIT = 16 * 1024 * 1024;
 const PIPE_GRACE_MS = 200;
-const INSTALLER_VERBS = new Set(["add", "remove", "list", "update", "search"]);
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+export const INSTALLER_VERBS = new Set([
+  "add",
+  "remove",
+  "list",
+  "update",
+  "search",
+]);
 export const PLUGIN_USAGE = "mca.mjs plugin <name> <command> [args...]";
 export const HOOK_USAGE = "mca.mjs plugin-hook --plugin <name> --hook <id>";
 
-class Refusal extends Error {}
+export class Refusal extends Error {}
 
 function refuse(message) {
   throw new Refusal(message);
 }
 
-function runnablePlugin(name, { starts, env, homedir, coreDir }) {
+export function openLock({ starts, env, homedir, coreDir }) {
   const engineDirs = trustedEngineDirs({ env, homedir, coreDir });
   const { workspace, reason } = inspectWorkspaceFrom(starts, {
     coreDir,
@@ -38,6 +46,11 @@ function runnablePlugin(name, { starts, env, homedir, coreDir }) {
   if (!workspace) refuse(reason ?? "no trusted workspace here");
   const { state, lock } = readVerifiedLock(workspace, engineDirs);
   if (state !== "verified") refuse("the install record is not verified");
+  return { workspace, lock };
+}
+
+export function runnablePlugin(name, context) {
+  const { workspace, lock } = openLock(context);
   const record = (lock.plugins ?? []).find((item) => item.name === name);
   if (record === undefined) refuse(`${name} is not an installed plugin`);
   if (recordedProblem(record) !== null) {
@@ -51,7 +64,7 @@ function runnablePlugin(name, { starts, env, homedir, coreDir }) {
   return { workspace, record };
 }
 
-function scriptPath({ workspace, record }, script) {
+export function scriptPath({ workspace, record }, script) {
   const recorded = `${pluginRoot(record.name)}/${script}`;
   if (!record.files.includes(recorded)) {
     refuse(`${recorded} is not a recorded file`);
@@ -59,7 +72,7 @@ function scriptPath({ workspace, record }, script) {
   return join(workspace, recorded);
 }
 
-function scriptEnv(plugin, { env, homedir, platform }) {
+export function scriptEnv(plugin, { env, homedir, platform }) {
   const { workspace, record } = plugin;
   return {
     ...pluginEnv(env),
@@ -74,8 +87,13 @@ function scriptEnv(plugin, { env, homedir, platform }) {
   };
 }
 
-function runHookScript(script, input, context) {
-  const { platform, spawn, timeoutMs } = context;
+function halt(signal, platform) {
+  if (platform === "win32") process.exit(128 + constants.signals[signal]);
+  process.kill(process.pid, signal);
+}
+
+export function runScript(script, args, input, context) {
+  const { platform, spawn, timeoutMs, limit } = context;
   return new Promise((done) => {
     let child = null;
     const chunks = [];
@@ -83,9 +101,19 @@ function runHookScript(script, input, context) {
     let settled = false;
     let timer = null;
     let grace = null;
-    const finish = (ok) => {
+    const release = () => {
+      for (const signal of STOP_SIGNALS) process.off(signal, stop);
+    };
+    const stop = (signal) => {
+      release();
+      const killer = child === null ? null : endTree(child, context);
+      if (killer) killer.on("close", () => halt(signal, platform));
+      else halt(signal, platform);
+    };
+    const finish = (code, failure = null) => {
       if (settled) return;
       settled = true;
+      release();
       clearTimeout(timer);
       clearTimeout(grace);
       if (child !== null) {
@@ -94,11 +122,13 @@ function runHookScript(script, input, context) {
         child.stdout?.destroy();
         child.unref?.();
       }
-      const usable = ok && size <= HOOK_OUTPUT_LIMIT;
-      done(usable ? Buffer.concat(chunks).toString("utf8") : "");
+      const output =
+        size <= limit ? Buffer.concat(chunks).toString("utf8") : "";
+      done({ code, output, failure: size > limit ? "too large" : failure });
     };
+    for (const signal of STOP_SIGNALS) process.on(signal, stop);
     try {
-      child = spawn(process.execPath, [script], {
+      child = spawn(process.execPath, [script, ...args], {
         cwd: context.workspace,
         env: context.childEnv,
         stdio: ["pipe", "pipe", "ignore"],
@@ -106,25 +136,25 @@ function runHookScript(script, input, context) {
         windowsHide: true,
       });
     } catch {
-      finish(false);
+      finish(null, "could not start");
       return;
     }
     child.stdout.on("data", (chunk) => {
       size += chunk.length;
-      if (size <= HOOK_OUTPUT_LIMIT) chunks.push(chunk);
+      if (size <= limit) chunks.push(chunk);
     });
-    child.on("error", () => finish(false));
+    child.on("error", () => finish(null, "could not start"));
     child.on("exit", (code) => {
-      grace = setTimeout(() => finish(code === 0), PIPE_GRACE_MS);
+      grace = setTimeout(() => finish(code), PIPE_GRACE_MS);
     });
-    child.on("close", (code) => finish(code === 0));
+    child.on("close", (code) => finish(code));
     child.stdin.on("error", () => {});
     child.stdin.end(input);
-    timer = setTimeout(() => finish(false), timeoutMs);
+    timer = setTimeout(() => finish(null, "timeout"), timeoutMs);
   });
 }
 
-async function readInput(stream) {
+export async function readInput(stream) {
   const chunks = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -143,7 +173,7 @@ function payloadStarts(input) {
   return [...roots, cwd].filter((item) => typeof item === "string");
 }
 
-function defaults(options) {
+export function runnerDefaults(options) {
   return {
     env: process.env,
     homedir: osHomedir(),
@@ -167,7 +197,7 @@ function hookFlags(argv) {
 }
 
 export async function runPluginHook(argv, options = {}) {
-  const context = defaults(options);
+  const context = runnerDefaults(options);
   try {
     const flags = hookFlags(argv);
     if (flags === null) return 0;
@@ -184,11 +214,13 @@ export async function runPluginHook(argv, options = {}) {
       (item) => item.id === flags.id,
     );
     if (hook === undefined || !isWiredHook(hook)) return 0;
-    const output = await runHookScript(scriptPath(plugin, hook.script), input, {
+    const run = await runScript(scriptPath(plugin, hook.script), [], input, {
       ...context,
+      limit: HOOK_OUTPUT_LIMIT,
       workspace: plugin.workspace,
       childEnv: scriptEnv(plugin, context),
     });
+    const output = run.code === 0 && run.failure === null ? run.output : "";
     const reply = filterHookOutput(
       { ...hook, plugin: plugin.record.name },
       output,
@@ -227,8 +259,24 @@ function commandScript(plugin, command) {
   return scriptPath(plugin, commands[command]);
 }
 
+function signInReminder({ workspace, record }, { env, homedir, platform }) {
+  const { requires = [], harnesses } = record.contributions;
+  const place = { env, homedir, platform, workspace };
+  const stored = readPluginConfig(record.name, place);
+  const values = { ...(stored.ok ? stored.values : {}), ...record.choices };
+  return signIns(requires, values, platform)
+    .flatMap((requirement) =>
+      helpLines(record.name, requirement, { platform, harnesses }),
+    )
+    .map(
+      (step) =>
+        `mca: the kit cannot check sign-ins; if you have not signed in: ${step}\n`,
+    )
+    .join("");
+}
+
 export async function runPluginCommand(argv, options = {}) {
-  const context = defaults(options);
+  const context = runnerDefaults(options);
   const [name, command, ...args] = argv;
   if (INSTALLER_VERBS.has(name)) {
     context.err(
@@ -245,10 +293,13 @@ export async function runPluginCommand(argv, options = {}) {
       ...context,
       starts: [context.cwd, context.env.CLAUDE_PROJECT_DIR],
     });
-    return await runAttached(commandScript(plugin, command), args, {
+    const code = await runAttached(commandScript(plugin, command), args, {
       ...context,
       childEnv: scriptEnv(plugin, context),
     });
+    const reminder = command === "test" ? signInReminder(plugin, context) : "";
+    if (reminder !== "") context.out(reminder);
+    return code;
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
     context.err(`mca: ${stripUnprintable(error.message)}\n`);

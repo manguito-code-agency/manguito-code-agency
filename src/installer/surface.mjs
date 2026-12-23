@@ -175,8 +175,10 @@ function tagLeaf(path, value) {
   if (/^plugins(\.|$)/.test(path)) {
     return path === "plugins.declined" ? "setting" : "command";
   }
+  if (/^tracker(\.|$)/.test(path)) return "command";
   if (GIT_GATE_PATHS.some((pattern) => pattern.test(path))) return "gate";
   if (GIT_TOGGLES.includes(path)) return value === true ? "setting" : "gate";
+  if (path === "gates.notify.enabled" && value === true) return "command";
   if (path === "gates.notify.command") {
     return value === "" ? "setting" : "command";
   }

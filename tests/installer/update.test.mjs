@@ -709,7 +709,7 @@ describe("the permissions question", () => {
       fetcher: fetcherFor(),
       ...recorded,
     });
-    assert.match(result.out, /Permissions in .*\/ws/);
+    assert.match(result.out, /Permissions in .*[\\/]ws/);
     assert.match(result.out, /Permissions: not set yet; these \d+ rules/);
     assert.match(result.out, /kit: node \.agents\/core\/bin\/mca\.mjs doctor/);
   });

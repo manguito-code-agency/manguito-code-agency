@@ -5,6 +5,7 @@ import {
   readFind,
 } from "./drop-targets.mjs";
 import { cmdParts, cmdScripts, cmdTokens, readCmd } from "./guard-cmd.mjs";
+import { spelledOut } from "./shell-patterns.mjs";
 import {
   MAX_STATES,
   departure,
@@ -279,6 +280,17 @@ function landedIn(target, sources) {
   });
 }
 
+function carriedIn(target, sources) {
+  if (target === null || target === undefined) return [];
+  const join = leafJoiner(target.text);
+  return sources.flatMap((source) => {
+    const last = source.text.split(/[\\/]/).pop();
+    return source.dynamic || !/[*?[]/.test(last)
+      ? []
+      : [{ ...plain(join(last), target), folder: target.text }];
+  });
+}
+
 function outputsOfDd(args) {
   const writes = args.flatMap((word) => {
     const target = ddOutput(word.text);
@@ -305,9 +317,11 @@ function specFor(name, args) {
     const { paths, destination } = readArguments(args);
     const split = destination === null && paths.length > 1;
     const sources = split ? paths.slice(0, -1) : paths;
-    const landed = landedIn(split ? paths.at(-1) : destination, sources);
+    const target = split ? paths.at(-1) : destination;
+    const landed = landedIn(target, sources);
     return {
       ...emptySpec(),
+      carried: carriedIn(target, sources),
       writes: [
         ...(destination === null ? paths : [...paths, destination]),
         ...landed,
@@ -358,6 +372,7 @@ function specFor(name, args) {
     return {
       ...emptySpec(),
       writes: [...writes, ...landedIn(target, sources)],
+      carried: carriedIn(target, sources),
     };
   }
   if (name === "dd") return outputsOfDd(args);
@@ -393,6 +408,24 @@ export function createPowerShellChecker(host) {
   function wildcardAware(text, cwd) {
     const base = wildcardBase(text);
     return { base, abs: host.absolute(cwd, base), wild: base !== text };
+  }
+
+  function wildVerdict(text, cwd) {
+    return (
+      host.wildFile?.(host.absolute(cwd, text), { dotfiles: true }) ?? null
+    );
+  }
+
+  function carriedVerdict(word, cwd) {
+    const found = wildVerdict(resolvable(word), cwd);
+    const kit =
+      found !== null &&
+      host.kitFolderReason(host.absolute(cwd, word.folder), {
+        ancestors: false,
+      });
+    const unsure =
+      found !== null && (kit || !spelledOut(word.text, found.name));
+    return unsure ? result("ask", found.message) : found;
   }
 
   function checkWrite(text, cwd) {
@@ -447,8 +480,21 @@ export function createPowerShellChecker(host) {
     const due = needsHelp
       ? checks.filter(({ word }) => folderIndependent(resolvable(word)))
       : checks;
+    const written = new Set([...spec.writes, ...spec.into]);
+    const carried = needsHelp ? [] : (spec.carried ?? []);
+    const wild = due
+      .filter(({ word }) => written.has(word))
+      .map(({ word }) => word)
+      .map((word) => ({
+        run: (cwd) => wildVerdict(resolvable(word), cwd),
+      }))
+      .concat(
+        carried.map((word) => ({
+          run: (cwd) => carriedVerdict(word, cwd),
+        })),
+      );
     let asked = null;
-    for (const { run } of due) {
+    for (const { run } of [...due, ...wild]) {
       const verdict = host.settle(() => run(state.cwd));
       if (verdict?.action === "block") return verdict;
       asked ??= verdict;

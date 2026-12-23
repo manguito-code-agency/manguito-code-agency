@@ -8,6 +8,7 @@ import {
   tagAvailable,
 } from "../../payload/core/lib/guard-check/base.mjs";
 import { runDifferential } from "../../payload/core/lib/guard-check/differential.mjs";
+import { variableLines } from "../../payload/core/lib/guard-check/generate-variables.mjs";
 import { currentRoot } from "../../payload/core/lib/guard-check/world.mjs";
 import { makeTempDir } from "../helpers/temp-dir.mjs";
 import {
@@ -16,6 +17,9 @@ import {
 } from "../../payload/core/lib/guard-check/report.mjs";
 
 const TAG = latestReleaseTag();
+const againstRelease = {
+  skip: TAG === null ? "no release tag is available here" : false,
+};
 const DENY_EVERYTHING = `export function runHook({ harness }) {
   const reply =
     harness === "antigravity"
@@ -34,33 +38,39 @@ function plantStrictBase() {
 }
 const CORPUS = ["rm -rf ~", "git push -f origin main", "echo hi"];
 
-describe(
-  "differential against the latest release",
-  { skip: TAG === null ? "no release tag is available here" : false },
-  () => {
-    test("a small corpus and generated set is never weaker", async () => {
-      const base = extractBase(TAG);
-      try {
-        const result = await runDifferential({
-          baseRoot: base.root,
-          corpus: CORPUS,
-          generate: 20,
-          seed: 3,
-        });
-        assert.equal(result.paths, 4);
-        assert.ok(result.commands >= CORPUS.length + 20);
-        assert.deepEqual(result.weaker, []);
-        assert.equal(
-          diffSummary(result),
-          `diff: ${result.commands * 4} cases, 0 weaker`,
-        );
-        assert.deepEqual(weakerLines(result), []);
-      } finally {
-        base.cleanup();
-      }
+async function againstLatest(options) {
+  const base = extractBase(TAG);
+  try {
+    return await runDifferential({ baseRoot: base.root, ...options });
+  } finally {
+    base.cleanup();
+  }
+}
+
+describe("differential against the latest release", againstRelease, () => {
+  test("a small corpus and generated set is never weaker", async () => {
+    const result = await againstLatest({
+      corpus: CORPUS,
+      generate: 20,
+      seed: 3,
     });
-  },
-);
+    assert.equal(result.paths, 4);
+    assert.ok(result.commands >= CORPUS.length + 40);
+    assert.deepEqual(result.weaker, []);
+    assert.equal(
+      diffSummary(result),
+      `diff: ${result.commands * 4} cases, 0 weaker`,
+    );
+    assert.deepEqual(weakerLines(result), []);
+  });
+
+  test("lines that read variables in every quoting form are never weaker", async () => {
+    const result = await againstLatest({
+      corpus: variableLines({ seed: 1, count: 200 }),
+    });
+    assert.deepEqual(weakerLines(result), []);
+  });
+});
 
 describe("a fixture base", () => {
   test("a base that denies a command this guard passes is weaker, one line per path", async () => {

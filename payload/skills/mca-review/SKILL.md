@@ -24,6 +24,8 @@ After a builder hands back a change and its related tests pass, before the final
 4. Round 2: the reviewer receives the IDs and the fix diff only, confirms each ID, and reads nothing else. Mark each card fixed with a line saying what works now and how it was proved.
 5. No round 3 without the owner. Anything still open goes to the owner as a decision.
 
+Only when `tracker.deferredIssues` is `true` in `.agents/kit.json`: each finding the owner defers becomes an issue. Read `.agents/core/templates/tracker/calls.md`, call `create` with the card as title and body, and write the ID or `staged` on the card so it is not filed twice. A Risk or security finding is filed only on the owner's yes, because the tracker may be public. With `no tracker provider; skipped`, say nothing.
+
 ## Finding kinds
 
 | Kind    | Means                                            | Shown as                                      |

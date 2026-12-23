@@ -5,10 +5,14 @@ import { currentVersion } from "../../src/installer/engine.mjs";
 import { openSession } from "../../src/installer/apply.mjs";
 import { sha256 } from "../../src/installer/manifest.mjs";
 import { retireRules } from "../../src/installer/permissions.mjs";
-import { runUpgrade } from "../../src/installer/upgrade.mjs";
 import { ALLOW, SETTINGS, allowOf } from "../helpers/allow-rules.mjs";
 import { makeWorld } from "../helpers/mca-fixture.mjs";
 import { posixOnly } from "../helpers/platform.mjs";
+import {
+  busySwitch,
+  rollbackWith,
+  stopAt,
+} from "../helpers/rollback-steps.mjs";
 import {
   deleteWebFetch,
   upgradeToWebFetch,
@@ -44,24 +48,7 @@ async function twoWorkspaces() {
   return { other, next };
 }
 
-function stopAt(match) {
-  return {
-    add() {},
-    step(label, fn) {
-      if (match(label)) throw new Error("stopped half way");
-      return fn();
-    },
-  };
-}
-
-const rollbackUntil = (next, steps) =>
-  runUpgrade({
-    engineHome: world.engine,
-    packageRoot: next,
-    homedir: world.home,
-    rollback: true,
-    steps,
-  });
+const rollbackUntil = (next, steps) => rollbackWith(world, next, steps);
 
 test("a rollback that stops before the engine switches changes nothing", async () => {
   const { other, next } = await twoWorkspaces();
@@ -182,14 +169,7 @@ function addOwnDeny() {
 const breakSettings = () => world.box.write(`ws/${SETTINGS}`, "{ // mine\n");
 
 const failSwitch = (next, meanwhile) =>
-  rollbackUntil(next, {
-    add() {},
-    step(label, fn) {
-      if (!label.startsWith("Switching")) return fn();
-      meanwhile();
-      throw new Error("engine busy");
-    },
-  });
+  rollbackUntil(next, busySwitch(meanwhile));
 
 function assertDenyKeptAndRulesBack() {
   const settings = world.json(SETTINGS);

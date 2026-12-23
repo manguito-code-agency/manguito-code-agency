@@ -35,6 +35,7 @@ import {
   runPluginCommand,
   runPluginHook,
 } from "../lib/plugins/runner.mjs";
+import { PROVIDER_USAGE, runProvide } from "../lib/plugins/provide.mjs";
 import {
   runStatuslineCommand,
   usage as statuslineUsage,
@@ -48,7 +49,7 @@ import {
   usage as hookUsage,
 } from "../lib/hooks/cli.mjs";
 
-const usage = `Usage: mca.mjs sync [--workspace <dir>]\n       ${doctorUsage}\n       ${hookUsage.split("\n").join("\n       ")}\n       ${memoryUsage.split("\n").join("\n       ")}\n       ${reportUsage.split("\n").join("\n       ")}\n       ${captureUsage}\n       ${consentUsage}\n       ${costUsage}\n       ${statuslineUsage}\n       ${seeYaUsage}\n       ${parkUsage}\n       ${askedUsage}\n       ${gitUsage}\n       ${guardUsage.split("\n").join("\n       ")}\n       ${impeccableUsage}\n       ${laneUsage.split("\n").join("\n       ")}\n       ${PLUGIN_USAGE}\n       ${HOOK_USAGE}\n`;
+const usage = `Usage: mca.mjs sync [--workspace <dir>]\n       ${doctorUsage}\n       ${hookUsage.split("\n").join("\n       ")}\n       ${memoryUsage.split("\n").join("\n       ")}\n       ${reportUsage.split("\n").join("\n       ")}\n       ${captureUsage}\n       ${consentUsage}\n       ${costUsage}\n       ${statuslineUsage}\n       ${seeYaUsage}\n       ${parkUsage}\n       ${askedUsage}\n       ${gitUsage}\n       ${guardUsage.split("\n").join("\n       ")}\n       ${impeccableUsage}\n       ${laneUsage.split("\n").join("\n       ")}\n       ${PLUGIN_USAGE}\n       ${HOOK_USAGE}\n       ${PROVIDER_USAGE}\n`;
 
 function runSync(options) {
   const workspace = resolveWorkspace({
@@ -104,6 +105,7 @@ const commands = {
   impeccable: runImpeccableCommand,
   plugin: runPluginCommand,
   "plugin-hook": runPluginHook,
+  provide: runProvide,
   lane: runLaneCommand,
 };
 

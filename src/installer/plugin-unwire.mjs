@@ -19,6 +19,10 @@ import {
 import { antigravityMcpRel } from "../../payload/core/lib/compiler/settings/antigravity.mjs";
 import { antigravityPluginPrefix } from "../../payload/core/lib/compiler/hooks/antigravity.mjs";
 import { extractBlock } from "../../payload/core/lib/compiler/managed-block.mjs";
+import {
+  isPathRulePath,
+  ruleState,
+} from "../../payload/core/lib/compiler/path-rules.mjs";
 import { parseFrontmatter } from "../../payload/core/lib/frontmatter.mjs";
 import { isWanted } from "../../payload/core/lib/plugins/contributions.mjs";
 import {
@@ -27,8 +31,8 @@ import {
 } from "../../payload/core/lib/plugins/install.mjs";
 import { GRANTED_CORE_ROLE } from "../../payload/core/lib/plugins/manifest.mjs";
 
-const AGENTS = "AGENTS.md";
-const EXPLORER = `.claude/agents/${GRANTED_CORE_ROLE}.md`;
+export const AGENTS = "AGENTS.md";
+export const EXPLORER = `.claude/agents/${GRANTED_CORE_ROLE}.md`;
 
 const mcpTool = (connector, tool) => `mcp__${connector}__${tool}`;
 const baseName = (path) => posix.basename(path, ".md");
@@ -182,21 +186,26 @@ function pluginEntries({ manifest }, gone) {
     );
 }
 
-function removeFiles(session, gone, { pruneEmpty }) {
+function isKitCopy(entry, bytes) {
+  if (sha256(bytes) !== entry.sha256) return false;
+  return (
+    !isPathRulePath(entry.path) || ruleState(bytes.toString("utf8")) === "kit"
+  );
+}
+
+export function removeFile(session, entry, pruneEmpty) {
   const { ws, locked, manifest, report } = session;
-  for (const entry of pluginEntries(session, gone)) {
-    if (existsSync(join(ws, entry.path))) {
-      const bytes = readFileSync(locked.check(entry.path));
-      if (sha256(bytes) === entry.sha256) {
-        locked.remove(entry.path);
-        report.change("remove", entry.path);
-      } else {
-        moveAside(session, entry.path);
-      }
-      pruneEmpty(session, entry.path);
+  if (existsSync(join(ws, entry.path))) {
+    const bytes = readFileSync(locked.check(entry.path));
+    if (isKitCopy(entry, bytes)) {
+      locked.remove(entry.path);
+      report.change("remove", entry.path);
+    } else {
+      moveAside(session, entry.path);
     }
-    manifest.remove(entry.path);
+    pruneEmpty(session, entry.path);
   }
+  manifest.remove(entry.path);
 }
 
 function readJson(session, rel) {
@@ -406,9 +415,9 @@ function guarded(left, what, work) {
 export function takeOut(session, gone, owned, { activated, pruneEmpty }) {
   const failed = [];
   if (!activated) {
-    guarded(failed, `the files of ${gone.plugin}`, () =>
-      removeFiles(session, gone, { pruneEmpty }),
-    );
+    for (const entry of pluginEntries(session, gone)) {
+      guarded(failed, entry.path, () => removeFile(session, entry, pruneEmpty));
+    }
     for (const [rel, keys] of owned) {
       guarded(failed, rel, () => editSettings(session, rel, gone, keys));
     }
@@ -504,7 +513,7 @@ function settingsLeft(session, gone, rel, owned, activated) {
   ];
 }
 
-function stillActive(session, gone, owned, activated) {
+export function stillActive(session, gone, owned, activated) {
   const settings = [...owned].flatMap(([rel, keys]) =>
     settingsLeft(session, gone, rel, keys, activated),
   );

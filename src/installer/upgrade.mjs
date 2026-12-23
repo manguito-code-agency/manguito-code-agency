@@ -15,6 +15,7 @@ import {
 import { convergeBase, openSession, writeLock } from "./apply.mjs";
 import { effectiveKit, isValidWorkspace, readKitConfig } from "./manifest.mjs";
 import { retireRules, syncAllowRules } from "./permissions.mjs";
+import { releasePlugins } from "./plugin-release.mjs";
 import { detectStacks, pendingOffers } from "./skills.mjs";
 import { findChildRepos } from "./detect.mjs";
 import { isSealed } from "./surface.mjs";
@@ -24,7 +25,7 @@ import { canonicalPath } from "../../payload/core/lib/canonical-path.mjs";
 
 const ITEMS_FIRST_VERSION = [0, 2, 3];
 const RULE_FIRST_VERSIONS = { WebFetch: [0, 3, 0] };
-const DENY_FIRST_VERSION = [0, 3, 0];
+const PLUGINS_FIRST_VERSION = [0, 3, 0];
 
 function toNumber(part) {
   const number = Number(part);
@@ -52,10 +53,8 @@ export function rulesUnknownTo(version) {
 }
 
 function retiredBy(version) {
-  return {
-    allow: rulesUnknownTo(version),
-    deny: isBefore(version, DENY_FIRST_VERSION),
-  };
+  const plugins = isBefore(version, PLUGINS_FIRST_VERSION);
+  return { allow: rulesUnknownTo(version), deny: plugins, plugins };
 }
 
 const NOTE_LABEL = {
@@ -82,31 +81,57 @@ function noteMissingSkills(session) {
   }
 }
 
+function release(session, retired, undos) {
+  if (retired.plugins) undos.push(releasePlugins(session));
+  undos.push(retireRules(session, retired));
+}
+
 function retireAhead({ paths, retired, ...options }) {
   const done = new Map();
   for (const path of paths) {
-    if (!isValidWorkspace(path, options.engineDir)) continue;
+    const ours =
+      isValidWorkspace(path, options.engineDir) || unreadableKit(path) !== null;
+    if (!ours) continue;
+    let session;
     try {
-      const session = openSession({ workspace: path, ...options });
-      const retiredHere = retireRules(session, retired);
-      done.set(path, { ...retiredHere, notices: session.report.notices });
+      session = openSession({ workspace: path, ...options });
     } catch {
       continue;
+    }
+    const undos = [];
+    done.set(path, { undos, notices: session.report.notices });
+    try {
+      release(session, retired, undos);
+    } catch (error) {
+      const reason = `could not release ${path} (${error.message}); the engine was not switched`;
+      throw new InstallerError(
+        "RELEASE_FAILED",
+        [reason, ...putBack(done)].join("; "),
+      );
     }
   }
   return done;
 }
 
+function checkByHand({ rules, names }) {
+  if (rules === undefined) {
+    return `check the plugins ${names.join(", ")} there with mca doctor`;
+  }
+  return `check these rules in its .claude/settings.json: ${rules.join(", ")}`;
+}
+
 function putBack(done) {
   const problems = [];
-  for (const [path, { undo, rules }] of done) {
-    try {
-      const note = undo?.();
-      if (note) problems.push(note);
-    } catch (error) {
-      problems.push(
-        `could not put back ${path} (${error.message}); check these rules in its .claude/settings.json: ${rules.join(", ")}`,
-      );
+  for (const [path, { undos }] of done) {
+    for (const step of undos.filter(Boolean).reverse()) {
+      try {
+        const note = step.undo();
+        if (note) problems.push(note);
+      } catch (error) {
+        problems.push(
+          `could not put back ${path} (${error.message}); ${checkByHand(step)}`,
+        );
+      }
     }
   }
   return problems;
@@ -161,7 +186,7 @@ function syncWorkspace({
       vouched,
       options: {
         releaseItems,
-        releaseDeny: retired?.deny,
+        releasePlugins: retired?.plugins,
         claudeVersion,
         force,
         env,
@@ -169,7 +194,7 @@ function syncWorkspace({
     });
     session.report.notices.push(...carried);
     const recordedVersion = session.manifest.engineVersion;
-    if (retired !== null) retireRules(session, retired);
+    if (retired !== null) release(session, retired, []);
     if (!releaseItems) session.options.allowRules = syncAllowRules(session);
     convergeBase(session);
     for (const line of whatsNewLines(recordedVersion, session.engineVersion)) {

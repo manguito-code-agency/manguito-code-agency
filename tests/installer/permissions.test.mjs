@@ -18,6 +18,7 @@ import {
   analyzeWorkspace,
   antigravityRules,
 } from "../../src/installer/permissions.mjs";
+import { onWindows } from "../helpers/platform.mjs";
 
 const payloadRoot = join(repoRoot, "payload");
 const GITHUB = `${["git", "github.com"].join("@")}:acme/alpha.git`;
@@ -198,22 +199,41 @@ test("a catalog rule on the never-allowed list stops the analysis", () => {
 
 const initArgs = [...quiet];
 
-test("init --yes answers on: rules, the kit.json setting and the lock record agree", async () => {
-  writePnpmRepo(world, "alpha", { lint: "eslint ." });
-  const result = await world.mca(initArgs);
-  assert.equal(result.code, 0, result.err);
-  assert.equal(world.json(".agents/kit.json").permissions.defaults, "on");
-  const allow = allowOf(world);
-  assert.ok(allow.includes("Bash(pnpm run lint *)"));
-  assert.ok(allow.includes("WebSearch"));
-  assert.deepEqual(world.entry(SETTINGS).items[ALLOW], allow);
-  assert.match(result.out, /Permissions: on \(\d+ rules/);
-  assert.match(result.out, /alpha: pnpm, allowed lint/);
-  assert.match(result.out, /accept its folder trust prompt/);
-  assert.match(result.out, /Antigravity keeps its allow rules/);
-  assert.match(result.out, /^ {2}command\(pnpm run lint\)$/m);
-  assert.equal(result.out.includes("kit.json  (permissions"), false);
-});
+const PLATFORMS = onWindows ? ["win32"] : ["linux", "win32"];
+const FORMS = {
+  linux: {
+    lint: "command(pnpm run lint)",
+    kit: "command(node .agents",
+    added: 7,
+  },
+  win32: {
+    lint: "command(regex:pnpm run lint( .*)?)",
+    kit: "command(regex:node \\.agents",
+    added: 13,
+  },
+};
+
+for (const platform of PLATFORMS) {
+  test(`init --yes answers on: rules, the kit.json setting and the lock record agree on ${platform}`, async () => {
+    writePnpmRepo(world, "alpha", { lint: "eslint ." });
+    const result = await world.mca(initArgs, { platform });
+    assert.equal(result.code, 0, result.err);
+    assert.equal(world.json(".agents/kit.json").permissions.defaults, "on");
+    const allow = allowOf(world);
+    assert.ok(allow.includes("Bash(pnpm run lint *)"));
+    assert.ok(allow.includes("WebSearch"));
+    assert.deepEqual(world.entry(SETTINGS).items[ALLOW], allow);
+    assert.match(result.out, /Permissions: on \(\d+ rules/);
+    assert.match(result.out, /alpha: pnpm, allowed lint/);
+    assert.match(result.out, /accept its folder trust prompt/);
+    assert.match(result.out, /Antigravity keeps its allow rules/);
+    assert.ok(
+      result.out.split("\n").includes(`  ${FORMS[platform].lint}`),
+      result.out,
+    );
+    assert.equal(result.out.includes("kit.json  (permissions"), false);
+  });
+}
 
 const OFF_FLAGS = [
   ["--permissions off", ["--permissions", "off"]],
@@ -441,40 +461,51 @@ test("Windows init writes PowerShell twins and prints the regex Antigravity form
   );
 });
 
-test("permissions show lists kit rules, declined ones and the user's own count", async () => {
-  world.box.write(
-    "ws/.claude/settings.json",
-    JSON.stringify({ permissions: { allow: ["Bash(mine)"] } }),
-  );
-  await world.mca(quiet);
-  const file = JSON.parse(world.read(SETTINGS));
-  file.permissions.allow = file.permissions.allow.filter(
-    (rule) => rule !== "WebSearch",
-  );
-  world.box.write(`ws/${SETTINGS}`, JSON.stringify(file));
-  await world.mca(["permissions", "on"]);
-  const shown = await world.mca(["permissions", "show"]);
-  assert.equal(shown.code, 0, shown.err);
-  assert.match(shown.out, /^Permissions: on$/m);
-  assert.match(shown.out, /Allow rules the kit added \(7\):/);
-  assert.match(
-    shown.out,
-    /Rules you removed, never added again \(1\):\n {2}WebSearch/,
-  );
-  assert.match(shown.out, /Your own allow rules: 1/);
-  assert.doesNotMatch(shown.out, /Antigravity keeps/);
-});
+for (const platform of PLATFORMS) {
+  test(`permissions show lists kit rules, declined ones and the user's own count on ${platform}`, async () => {
+    world.box.write(
+      "ws/.claude/settings.json",
+      JSON.stringify({ permissions: { allow: ["Bash(mine)"] } }),
+    );
+    await world.mca(quiet, { platform });
+    const file = JSON.parse(world.read(SETTINGS));
+    file.permissions.allow = file.permissions.allow.filter(
+      (rule) => rule !== "WebSearch",
+    );
+    world.box.write(`ws/${SETTINGS}`, JSON.stringify(file));
+    await world.mca(["permissions", "on"], { platform });
+    const shown = await world.mca(["permissions", "show"], { platform });
+    assert.equal(shown.code, 0, shown.err);
+    assert.match(shown.out, /^Permissions: on$/m);
+    assert.ok(
+      shown.out.includes(
+        `Allow rules the kit added (${FORMS[platform].added}):`,
+      ),
+      shown.out,
+    );
+    assert.match(
+      shown.out,
+      /Rules you removed, never added again \(1\):\n {2}WebSearch/,
+    );
+    assert.match(shown.out, /Your own allow rules: 1/);
+    assert.doesNotMatch(shown.out, /Antigravity keeps/);
+  });
+}
 
-test("permissions show --antigravity prints the snippet and writes nothing", async () => {
-  await world.mca([...quiet, "--no-permissions"]);
-  const before = world.read(".agents/kit.json");
-  const shown = await world.mca(["permissions", "show", "--antigravity"]);
-  assert.equal(shown.code, 0, shown.err);
-  assert.match(shown.out, /Permissions: off/);
-  assert.match(shown.out, /Antigravity keeps its allow rules/);
-  assert.match(shown.out, /command\(node \.agents/);
-  assert.equal(world.read(".agents/kit.json"), before);
-});
+for (const platform of PLATFORMS) {
+  test(`permissions show --antigravity prints the snippet and writes nothing on ${platform}`, async () => {
+    await world.mca([...quiet, "--no-permissions"], { platform });
+    const before = world.read(".agents/kit.json");
+    const shown = await world.mca(["permissions", "show", "--antigravity"], {
+      platform,
+    });
+    assert.equal(shown.code, 0, shown.err);
+    assert.match(shown.out, /Permissions: off/);
+    assert.match(shown.out, /Antigravity keeps its allow rules/);
+    assert.ok(shown.out.includes(FORMS[platform].kit), shown.out);
+    assert.equal(world.read(".agents/kit.json"), before);
+  });
+}
 
 test("permissions off releases the kit's rules and keeps the user's; on brings them back", async () => {
   world.box.write(

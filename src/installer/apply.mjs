@@ -66,7 +66,7 @@ import { syncStatusLine } from "./statusline.mjs";
 import { removeJsonKey } from "./json-text.mjs";
 import { plainSteps } from "./steps.mjs";
 import { extractBlock } from "./md-block.mjs";
-import { ruleMarks } from "./plugin-unwire.mjs";
+import { removeFile, ruleMarks } from "./plugin-unwire.mjs";
 import { retireRenamed } from "./rename-migration.mjs";
 import {
   hashInput,
@@ -573,8 +573,11 @@ export function isGeneratedText(text) {
   }
 }
 
-function lockedNow({ manifest }) {
-  return { plugins: manifest.pluginList(), entries: manifest.list() };
+function lockedNow({ manifest, options }) {
+  return {
+    plugins: options.releasePlugins ? [] : manifest.pluginList(),
+    entries: manifest.list(),
+  };
 }
 
 function ownedBy({ plugin }) {
@@ -595,20 +598,9 @@ function journalPluginOutputs(session, planned) {
 }
 
 function retirePluginOutputs(session, outputs) {
-  const { ws, manifest, locked, report } = session;
-  for (const entry of manifest.list()) {
+  for (const entry of session.manifest.list()) {
     if (entry.plugin === undefined || outputs.has(entry.path)) continue;
-    if (existsSync(join(ws, entry.path))) {
-      const bytes = readFileSync(locked.check(entry.path));
-      if (sha256(bytes) === entry.sha256) {
-        locked.remove(entry.path);
-        report.change("remove", entry.path);
-      } else {
-        moveAside(session, entry.path);
-      }
-      pruneEmpty(session, entry.path);
-    }
-    manifest.remove(entry.path);
+    removeFile(session, entry, pruneEmpty);
   }
 }
 
@@ -723,7 +715,7 @@ export function applySync(session) {
   }
   for (const file of planned.filter((item) => item.kind === "agent")) {
     const { path } = file;
-    if (!existsSync(join(ws, path))) continue;
+    if (file.skip || !existsSync(join(ws, path))) continue;
     const text = readFileSync(join(ws, path), "utf8");
     if (!isGeneratedText(text)) continue;
     const entry = manifest.get(path);
@@ -742,6 +734,7 @@ export function applySync(session) {
   for (const file of blocks) {
     const abs = join(ws, file.path);
     if (!existsSync(abs)) continue;
+    if (file.skip && manifest.get(file.path)?.sha256) continue;
     let block;
     try {
       block = extractBlock(readFileSync(abs, "utf8"));
@@ -952,16 +945,13 @@ export function applyConfig(session) {
     : (session.options.allowRules ?? null);
   const claudeVersion = session.options.claudeVersion ?? null;
   const kit = sessionKit(session);
-  const compiled = compilePlugins({
+  const plugins = compilePlugins({
     workspace: session.ws,
     coreDir: join(session.payloadRoot, "core"),
     kit,
     locked: lockedNow(session),
     homedir: session.homedir,
   });
-  const plugins = session.options.releaseDeny
-    ? { ...compiled, deny: [] }
-    : compiled;
   for (const document of configDocuments(kit, {
     allowRules,
     claudeVersion,
