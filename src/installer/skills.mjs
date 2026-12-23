@@ -420,7 +420,14 @@ function isOwnClaudeLink(ws, link, dest) {
   );
 }
 
-function withheldNotice(name) {
+function withheldNotice(session, name) {
+  const unanswered =
+    session.options?.finishLine &&
+    consentState(session.ws, name, { engineDirs: [session.engineDir] }) ===
+      "missing";
+  if (unanswered) {
+    return `${name}: its program (scripts) is not installed yet; the command at the end turns it on`;
+  }
   return `${name}: its program (scripts) is not installed until you allow it; run mca.mjs consent ${name} allow in your own terminal, then mca update`;
 }
 
@@ -521,7 +528,7 @@ export function installFetched(session, entry, allFiles) {
     hashes,
     ...programMark,
   });
-  if (withhold) report.notice(withheldNotice(entry.name));
+  if (withhold) report.notice(withheldNotice(session, entry.name));
   report.change(
     owned ? "update" : "install",
     dest,
@@ -611,6 +618,11 @@ function upsertKitEntry(session, entry, extra = {}) {
 }
 
 export const NETWORK_CODES = new Set(["FETCH_FAILED", "GIT_MISSING"]);
+export const SKIPPABLE_CODES = new Set([
+  ...NETWORK_CODES,
+  "SKILL_TOO_LARGE",
+  "SKILL_PATH_MISSING",
+]);
 
 export async function installAuto(
   session,
@@ -814,14 +826,32 @@ export async function updateSkills(
   const owned = ownedSkills(session, name);
   steps.add(owned.length);
   const context = { catalog, fetcher, confirm, print, steps, askLicence };
-  let updated = 0;
+  const result = { updated: 0, unreached: [], kept: [], failures: [] };
+  let unchecked = 0;
   for (const item of owned) {
-    const applied = await checkSkill(session, item, context, () =>
-      updateOne(session, { item, ...context }),
-    );
-    if (applied) updated += 1;
+    let checked = false;
+    try {
+      const applied = await checkSkill(session, item, context, () =>
+        updateOne(session, {
+          item,
+          ...context,
+          onChecked: () => (checked = true),
+        }),
+      );
+      if (applied) result.updated += 1;
+    } catch (error) {
+      if (!(error instanceof InstallerError)) throw error;
+      const line = `${item.name}: ${error.message} [${error.code}]`;
+      const network = NETWORK_CODES.has(error.code);
+      if (!checked && network) unchecked += 1;
+      if (network) result.unreached.push(line);
+      else if (!checked && SKIPPABLE_CODES.has(error.code)) {
+        result.kept.push(line);
+      } else result.failures.push(line);
+    }
   }
-  return updated;
+  result.offline = owned.length > 0 && unchecked === owned.length;
+  return result;
 }
 
 function successorOf(catalog, name) {
@@ -987,6 +1017,24 @@ function enforceWithheld(session, item, base) {
   session.manifest.thirdPartyUpsert({ ...item, hashes, program: "withheld" });
 }
 
+export async function reconcilePrograms(session, { names, catalog, fetcher }) {
+  const failed = [];
+  for (const name of names) {
+    const item = session.manifest.thirdPartyGet(name);
+    const base = catalog.find((entry) => entry.name === name);
+    try {
+      await reconcileProgram(session, { item, base, fetcher });
+    } catch (error) {
+      if (!(error instanceof InstallerError)) throw error;
+      session.report.notice(
+        `${name}: its program was not installed (${error.message}); run mca update later`,
+      );
+      failed.push(name);
+    }
+  }
+  return failed;
+}
+
 async function reconcileProgram(session, { item, base, fetcher }) {
   const program = base?.program ?? [];
   if (program.length === 0) return;
@@ -1114,6 +1162,7 @@ export function applyUpdate(session, { next, files }, license = next.license) {
 async function updateOne(session, context) {
   const { confirm, print, askLicence } = context;
   const update = await prepareUpdate(session, context);
+  context.onChecked();
   if (update === null) return false;
   const { name } = update.item;
   const licence = askLicence ? update.licence : null;

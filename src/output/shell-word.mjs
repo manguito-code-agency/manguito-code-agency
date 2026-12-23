@@ -6,20 +6,20 @@ const WINDOWS_PLAIN = /^(?!@)[\w@+:./\\-]+$/;
 const WINDOWS_UNSAFE = /["$`%&^\u201c-\u201e]/;
 const WINDOWS_TRAILING = /(?<=[^\\:])\\+$/;
 
-function quoted(shown, platform) {
+function quoted(shown, platform, always) {
   if (platform !== "win32") {
-    return PLAIN_WORD.test(shown)
+    return !always && PLAIN_WORD.test(shown)
       ? shown
       : `'${shown.replaceAll("'", `'\\''`)}'`;
   }
-  if (WINDOWS_PLAIN.test(shown)) return shown;
+  if (!always && WINDOWS_PLAIN.test(shown)) return shown;
   if (WINDOWS_UNSAFE.test(shown)) return null;
   return `"${shown.replace(WINDOWS_TRAILING, "")}"`;
 }
 
-export function commandArgument(text, platform) {
+export function commandArgument(text, platform, { always = false } = {}) {
   const shown = text.replace(HIDDEN_CHARS, "");
-  const word = quoted(shown, platform);
+  const word = quoted(shown, platform, always);
   if (word !== null) return { word, note: "" };
   return {
     word: "<folder>",

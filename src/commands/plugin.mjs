@@ -54,6 +54,7 @@ import {
 import {
   chosenValues,
   installProblem,
+  settingsProblem,
   ownServerNotes,
 } from "../../payload/core/lib/plugins/compile.mjs";
 import {
@@ -367,7 +368,7 @@ function locked(session, work) {
   return withLock(session.engineDir, work);
 }
 
-export function assertCompatible(tools, { record, verified }) {
+export function assertCompatible(tools, { record, verified }, values = {}) {
   const session = tools.openWorkspace();
   const elsewhere = systemProblem(
     record.contributions.systems,
@@ -391,10 +392,11 @@ export function assertCompatible(tools, { record, verified }) {
       entries: session.manifest.list(),
     },
     record,
+    values,
     files: verified.files,
   });
   if (problem !== null) {
-    throw new PluginError("PLUGIN_REFUSED", cleanText(problem, 300));
+    throw new PluginError("PLUGIN_REFUSED", cleanText(problem, 600));
   }
 }
 
@@ -450,6 +452,27 @@ function assertUnmoved(session, name, previous) {
       "PLUGIN_CHANGED",
       `${name} changed while you were answering; nothing was changed, run the command again`,
     );
+  }
+}
+
+function assertSettingsCompatible(tools, previous, values) {
+  const session = tools.openWorkspace();
+  if (readKitConfig(session.ws) === null) return;
+  const problem = settingsProblem({
+    workspace: session.ws,
+    coreDir: join(session.payloadRoot, "core"),
+    kit: effectiveKit(session.ws, session.payloadRoot),
+    homedir: session.homedir,
+    env: tools.ctx.env,
+    locked: {
+      plugins: session.manifest.pluginList(),
+      entries: session.manifest.list(),
+    },
+    record: completeRecord(session.ws, previous),
+    values,
+  });
+  if (problem !== null) {
+    throw new PluginError("PLUGIN_REFUSED", cleanText(problem, 600));
   }
 }
 
@@ -778,6 +801,9 @@ export function commit(tools, wanted, values) {
   const { name, fetched, previous } = wanted;
   const session = tools.openWorkspace();
   assertCurrentVouched(session.engineDir, session.vouched);
+  if (fetched === undefined) {
+    assertSettingsCompatible(tools, previous, values);
+  }
   if (previous !== undefined) noteChoices(tools, wanted, values);
   tellOwnServers(tools, fetched?.record ?? previous, values);
   const stored = answered(values, wanted);
@@ -825,7 +851,7 @@ async function add(tools, spec, options) {
       `${record.name} is already installed from ${owned.repo}; run mca plugin update ${record.name}, or remove it first`,
     );
   }
-  assertCompatible(tools, fetched);
+  assertCompatible(tools, fetched, values);
   printConsent(tools, record, {
     description: verified.manifest.description,
     leftOut: verified.leftOut,
@@ -859,6 +885,7 @@ async function add(tools, spec, options) {
       `Skipped ${record.name}; nothing was changed`,
     );
   }
+  assertCompatible(tools, fetched, ready[0].values);
   const active = commit(tools, wanted, ready[0].values);
   recordDeclined(tools.openWorkspace, { drop: [record.name] });
   const hint = active ? ` ${NEW_SESSION}` : "";
@@ -929,7 +956,7 @@ async function prepareUpdate(tools, owned, options) {
     owned.name,
     verified.manifest.requires,
   );
-  assertCompatible(tools, fetched);
+  assertCompatible(tools, fetched, { ...owned.choices, ...given });
   const before = completeRecord(tools.session.ws, owned);
   const manifests = [
     recordedText(tools.session.ws, owned, MANIFEST_FILE),
@@ -1031,6 +1058,7 @@ export async function update(tools, name, options) {
   for (const { name: itemName, values } of ready) {
     const next = wanted.find((item) => item.name === itemName);
     await attempt(itemName, async () => {
+      if (next.fetched) assertCompatible(tools, next.fetched, values);
       activated = commit(tools, next, values) || activated;
       updated += 1;
       written.add(itemName);

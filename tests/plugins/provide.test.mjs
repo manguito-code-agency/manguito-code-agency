@@ -185,6 +185,26 @@ describe("provide with one tracker", posixOnly("tools"), () => {
     });
   }
 
+  test("a server the kit held back for your own is not passed", async () => {
+    const own = join(world.home, ".claude.json");
+    writeFileSync(
+      own,
+      JSON.stringify({
+        projects: { [world.ws]: { mcpServers: { live: { command: "x" } } } },
+      }),
+    );
+    const run = await provide(world, ["tracker", "list"], {
+      answer: says(AGENT),
+    });
+    rmSync(own);
+    assert.equal(run.code, 1);
+    assert.equal(run.reply.status, "refused");
+    assert.equal(
+      run.reply.reason,
+      "the tracker provider track failed: the reply is not usable",
+    );
+  });
+
   const BAD = [
     ["not JSON", { stdout: "oops" }],
     ["an unknown status", says({ status: "ok" })],

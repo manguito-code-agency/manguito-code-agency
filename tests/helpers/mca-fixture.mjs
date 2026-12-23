@@ -316,3 +316,12 @@ export function writeWebRepo(box, repo = "site") {
   );
   box.write(`ws/${repo}/.git/HEAD`, "ref: refs/heads/main\n");
 }
+
+export const shippedHeads = () =>
+  Object.fromEntries(shippedCatalog.map((entry) => [entry.repo, entry.commit]));
+
+export const catalogFetcher = (note = "v1", heads = {}) =>
+  fakeFetcher({
+    files: catalogFiles(note),
+    heads: { ...shippedHeads(), ...heads },
+  });

@@ -124,6 +124,30 @@ describe("work grows with the input, not with its square", () => {
       (size) => () => cmdScripts(Array(size / 5).fill("/c")).next(),
     ],
     [
+      "a long ssh flag beside a kit update",
+      (size) => () =>
+        fakesOwnerTerminal(
+          `mca update --yes; sh install.sh; ssh -${"t".repeat(size)}!`,
+        ),
+    ],
+    [
+      "many command openers beside the installer",
+      (size) => () =>
+        fakesOwnerTerminal(
+          `sh install.sh update; ${"-c ssh ".repeat(size / 5)}`,
+        ),
+    ],
+    [
+      "many commands after a kit update",
+      (size) => () =>
+        fakesOwnerTerminal(`mca update --yes; ${"a;".repeat(size / 5)}`),
+    ],
+    [
+      "many substitutions after a kit update",
+      (size) => () =>
+        fakesOwnerTerminal(`mca update --yes ${"$(a) ".repeat(size / 5)}`),
+    ],
+    [
       "many piped uses of script",
       (size) => () => fakesOwnerTerminal("a | script x; ".repeat(size / 10)),
     ],

@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { loadKit } from "../compiler/kit.mjs";
+import { compilePlugins } from "./compile.mjs";
 import { parseJsonObject } from "../json-object.mjs";
 import { stripUnprintable } from "../printable.mjs";
 import { isWanted } from "./contributions.mjs";
@@ -160,15 +161,32 @@ function fallback(why, { kind, job, request, plugin, before, context }) {
   }
 }
 
+function compiledConnectors(workspace, connectors, context) {
+  if (connectors.length === 0) return connectors;
+  const { lock } = openLock(context);
+  const compiled = compilePlugins({
+    workspace,
+    coreDir: context.coreDir,
+    kit: loadKit(workspace),
+    locked: { plugins: lock.plugins ?? [], entries: lock.entries ?? [] },
+    homedir: context.homedir,
+    env: context.env,
+    platform: context.platform,
+  });
+  const names = new Set(compiled.connectors.map((item) => item.name));
+  return connectors.filter((item) => names.has(item.name));
+}
+
 async function call(record, { kind, job, request, context }) {
   const plugin = runnablePlugin(record.name, context);
   const { provides, connectors = [] } = plugin.record.contributions;
   const { script, jobs } = provides[kind];
   if (!jobs.includes(job)) return { status: "unsupported" };
+  const wanted = connectors.filter((item) =>
+    isWanted(item, plugin.record.choices),
+  );
   const allowed = {
-    connectors: connectors.filter((item) =>
-      isWanted(item, plugin.record.choices),
-    ),
+    connectors: compiledConnectors(plugin.workspace, wanted, context),
   };
   const before = pendingNames(plugin.workspace);
   const run = await runScript(

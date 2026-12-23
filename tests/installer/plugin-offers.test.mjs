@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { SIGNED_IN, fakeSpawn } from "../helpers/fake-spawn.mjs";
 import { ESC } from "../helpers/fake-terminal.mjs";
 import { posixOnly } from "../helpers/platform.mjs";
@@ -100,7 +102,7 @@ describe("plugin list", posixOnly("tools"), () => {
         assert.match(result.out, /Installed alpha 0\.1\.0\./);
         assert.match(
           result.out,
-          /Left out gamma: run mca update --plugins gamma --plugin-config gamma\.topic=<value>/,
+          /Left out gamma: missing setting topic; run mca update --plugins gamma --plugin-config gamma\.topic=<value>/,
         );
         assert.doesNotMatch(result.out, /Install beta/);
       });
@@ -130,14 +132,14 @@ describe("plugin list", posixOnly("tools"), () => {
       assert.deepEqual(installed(), ["beta"]);
     });
 
-    test("one unmet --plugins name installs none of them", async () => {
-      const result = await run(["update", "--plugins", "beta,gamma"], {
+    test("one unmet --plugins name does not stop the others", async () => {
+      const result = await run(["update", "--plugins", "gamma,beta"], {
         interactive: false,
       });
       assert.equal(result.code, 1);
-      assert.match(result.out, /No plugin was installed\./);
+      assert.match(result.out, /Plugins installed: beta/);
       assert.match(result.out, /gamma\.topic=<value>/);
-      assert.deepEqual(installed(), []);
+      assert.deepEqual(installed(), ["beta"]);
     });
 
     const OUTSIDE = [
@@ -432,4 +434,92 @@ describe("plugin list", posixOnly("tools"), () => {
     await ok(["plugins"], term.extra);
     assert.deepEqual(installed(), ["beta"]);
   });
+});
+
+describe("a plugin that clashes with your own server", () => {
+  const SETTINGS = '{ "mcpServers": { "linear": { "command": "x" } } }\n';
+  const ownFile = () =>
+    join(world.home, ".gemini", "config", "mcp_config.json");
+  const trackerParts = {
+    harnesses: ["claude", "antigravity"],
+    recommend: HAS_GH,
+    requires: [
+      setting("adapter", "choice", { choices: ["github", "linear-mcp"] }),
+    ],
+    contributes: {
+      connectors: [
+        {
+          name: "linear",
+          type: "http",
+          url: "https://mcp.example.com/mcp",
+          when: { config: "adapter", is: "linear-mcp" },
+        },
+      ],
+    },
+  };
+  const WITH = (adapter) => ["--plugin-config", `tracker.adapter=${adapter}`];
+  const COMMANDS = [
+    ["init", [...INIT]],
+    ["update", ["update", "--yes"]],
+  ];
+
+  beforeEach(async () => {
+    world = makePluginWorld();
+    publish("tracker", trackerParts);
+    publish("beta", { recommend: HAS_GH });
+    await ok([...INIT, "--no-plugins"]);
+    mkdirSync(dirname(ownFile()), { recursive: true });
+    writeFileSync(ownFile(), SETTINGS);
+  });
+  afterEach(() => world.dispose());
+
+  test("switching to the clashing adapter later is refused", async () => {
+    await ok([...INIT, "--plugins", "tracker", ...WITH("github")]);
+    const result = await run([
+      "plugin",
+      "update",
+      "tracker",
+      "--yes",
+      ...WITH("linear-mcp"),
+    ]);
+    assert.equal(result.code, 1, result.out);
+    assert.match(
+      result.err,
+      /tracker: connector linear is also a server of your own Antigravity settings .*adapter=github.* \[PLUGIN_REFUSED\]/,
+    );
+    assert.equal(world.plugins()[0].choices.adapter, "github");
+    assert.match(result.out, /Updated 0 plugin\(s\)\./);
+  });
+
+  for (const [command, argv] of COMMANDS) {
+    test(`${command} --plugins installs the rest and names the way out`, async () => {
+      const result = await run([
+        ...argv,
+        "--plugins",
+        "tracker,beta",
+        ...WITH("linear-mcp"),
+      ]);
+      assert.equal(result.code, 1, result.out);
+      assert.deepEqual(installed(), ["beta"]);
+      assert.match(result.out, /Plugins installed: beta/);
+      assert.match(
+        result.out,
+        /Left out tracker: connector linear is also a server of your own Antigravity settings \(~[\\/]\.gemini[\\/]config[\\/]mcp_config\.json\); fix: add --plugin-config tracker\.adapter=github, or remove your own "linear" entry from that file \(the kit never edits it\)/,
+      );
+      assert.equal(readFileSync(ownFile(), "utf8"), SETTINGS);
+    });
+
+    test(`${command} installs the other adapter beside your own server`, async () => {
+      await ok([...argv, "--plugins", "tracker", ...WITH("github")]);
+      assert.deepEqual(installed(), ["tracker"]);
+      const doctor = await run(["doctor"]);
+      assert.doesNotMatch(doctor.out, /also a server/);
+    });
+
+    test(`${command} leaves a recommended one out without failing`, async () => {
+      const result = await ok([...argv, ...WITH("linear-mcp")]);
+      assert.deepEqual(installed(), ["beta"]);
+      assert.match(result.out, /Left out tracker: connector linear/);
+    });
+  }
 });

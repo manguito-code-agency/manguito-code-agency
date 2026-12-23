@@ -285,6 +285,7 @@ describe("mca.mjs consent impeccable allow|refuse|clear", () => {
       {
         cwd: root,
         ...engines(),
+        env: {},
         isTty: () => tty,
         ask: (question) => {
           asked.push(question);
@@ -446,6 +447,7 @@ describe("consent per gated skill", () => {
     const err = [];
     const deps = {
       cwd: root,
+      env: {},
       isTty: () => true,
       ask: () => Promise.resolve("yes"),
       write: (text) => out.push(text),

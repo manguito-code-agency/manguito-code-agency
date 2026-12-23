@@ -1,10 +1,11 @@
 import { writeLock } from "./apply.mjs";
 import { InstallerError } from "./confine.mjs";
-import { resolveProgramConsent } from "./consent-ask.mjs";
+import { recordProgramConsent } from "./consent-ask.mjs";
 import { findChildRepos } from "./detect.mjs";
 import {
   NETWORK_CODES,
   PINNED_NOTE,
+  SKIPPABLE_CODES,
   applyUpdate,
   checkSkill,
   declineOffer,
@@ -31,7 +32,7 @@ function sourceLine(entry) {
   return `${OFFER_LABEL[entry.kind]}: ${entry.name}  ${entry.repo}@${entry.commit.slice(0, 8)}  license ${entry.license}${path}  https://github.com/${entry.repo}/tree/${tree}${pinned}`;
 }
 
-function offersFor(session, { kit, trusted }) {
+export function offersFor(session, { kit, trusted }) {
   return pendingOffers({
     payloadRoot: session.payloadRoot,
     kit,
@@ -41,10 +42,18 @@ function offersFor(session, { kit, trusted }) {
   });
 }
 
+const gatedNames = (entries) =>
+  entries.filter((entry) => entry.program?.length > 0).map(({ name }) => name);
+
 async function installOffer(session, entry, context) {
   const { fetcher, steps, consent, print } = context;
-  if (entry.program?.length > 0) {
-    await resolveProgramConsent(session.ws, entry.name, { ...consent, print });
+  await consent.ensure(gatedNames([entry]));
+  const answer = consent.answers.get(entry.name);
+  if (entry.program?.length > 0 && answer !== undefined) {
+    recordProgramConsent(session.ws, entry.name, answer, {
+      ...consent,
+      print,
+    });
   }
   steps.add(1);
   await steps.step(`Installing ${entry.name}`, async () => {
@@ -64,33 +73,83 @@ const askOffer = (entry, confirm) =>
     kind: "skill-offer",
   });
 
+export async function decideOffers(offers, { print, confirm }) {
+  const decided = new Map();
+  for (const entry of offers) {
+    print(sourceLine(entry));
+    decided.set(entry.name, await askOffer(entry, confirm));
+  }
+  return decided;
+}
+
+async function reachable(fetcher, entry) {
+  if (entry === undefined) return false;
+  try {
+    await fetcher.head({ repo: entry.repo });
+    return true;
+  } catch (error) {
+    if (!(error instanceof InstallerError)) throw error;
+    return false;
+  }
+}
+
+function probeFor(entry, offers, catalog) {
+  return [...offers, ...catalog].find((other) => other.repo !== entry.repo);
+}
+
 export async function offerSkills(session, context) {
   const failures = [];
   const offers = offersFor(session, context);
   if (offers.length === 0 && context.emptyNote)
     context.print(context.emptyNote);
-  for (const entry of offers) {
-    context.print(sourceLine(entry));
-    if (!(await askOffer(entry, context.confirm))) continue;
+  let held = null;
+  const install = async (entry) => {
     try {
       await installOffer(session, entry, context);
     } catch (error) {
       if (!(error instanceof InstallerError)) throw error;
-      if (NETWORK_CODES.has(error.code)) throw error;
-      failures.push(`${error.message} [${error.code}]`);
+      const line = `${error.message} [${error.code}]`;
+      if (!NETWORK_CODES.has(error.code)) failures.push(line);
+      else if (
+        context.unreached &&
+        error.code !== "GIT_MISSING" &&
+        (await reachable(
+          context.fetcher,
+          probeFor(entry, offers, context.catalog),
+        ))
+      ) {
+        context.unreached.push(`${entry.name}: ${line}`);
+      } else held ??= error;
     }
+  };
+  const gated = [];
+  for (const entry of offers) {
+    if (held !== null && !context.decided?.get(entry.name)) continue;
+    let accepted = context.decided?.get(entry.name);
+    if (accepted === undefined) {
+      context.print(sourceLine(entry));
+      accepted = await askOffer(entry, context.confirm);
+    }
+    if (!accepted) continue;
+    if (entry.program?.length > 0) gated.push(entry);
+    else await install(entry);
   }
+  await context.consent.ensure(gatedNames(gated));
+  for (const entry of gated) await install(entry);
+  if (held !== null) throw held;
   return failures;
 }
 
-async function guarded(result, name, work) {
+async function guarded(result, name, work, { checking = false } = {}) {
   try {
     return await work();
   } catch (error) {
     if (!(error instanceof InstallerError)) throw error;
     const line = `${name}: ${error.message} [${error.code}]`;
     if (NETWORK_CODES.has(error.code)) result.unreached.push(line);
-    else result.failures.push(line);
+    else if (checking && SKIPPABLE_CODES.has(error.code)) {
+      result.kept.push(line);
+    } else result.failures.push(line);
     return null;
   }
 }
@@ -100,10 +159,14 @@ async function collectUpdates(session, context, result) {
   context.steps.add(owned.length);
   const found = [];
   for (const item of owned) {
-    const update = await guarded(result, item.name, () =>
-      checkSkill(session, item, context, () =>
-        prepareUpdate(session, { ...context, item }),
-      ),
+    const update = await guarded(
+      result,
+      item.name,
+      () =>
+        checkSkill(session, item, context, () =>
+          prepareUpdate(session, { ...context, item }),
+        ),
+      { checking: true },
     );
     if (update) found.push(update);
   }
@@ -176,9 +239,11 @@ async function askUpdateApart(session, update, context, result) {
     explicit: true,
     kind: "skill-update",
   });
-  if (accepted && applyUpdate(session, update, licence?.license)) {
-    result.updated += 1;
-  }
+  if (!accepted) return;
+  const applied = await guarded(result, item.name, () =>
+    applyUpdate(session, update, licence?.license),
+  );
+  if (applied) result.updated += 1;
 }
 
 export async function runSkillScreen(session, context) {
@@ -188,12 +253,16 @@ export async function runSkillScreen(session, context) {
     offline: false,
     updated: 0,
     unreached: [],
+    kept: [],
     failures: [],
   };
   const updates = context.updates
     ? await collectUpdates(session, context, result)
     : [];
-  const offers = result.offline ? [] : offersFor(session, context);
+  const pending = result.offline ? [] : offersFor(session, context);
+  const decided = context.decided ?? new Map();
+  const offers = pending.filter((offer) => !decided.has(offer.name));
+  const early = pending.filter((offer) => decided.get(offer.name));
   for (const offer of offers) print(sourceLine(offer));
   const rows = [
     ...updates.filter((update) => !isApart(update)).map(updateRow),
@@ -205,9 +274,13 @@ export async function runSkillScreen(session, context) {
     print(LEFT_ALONE);
     return { ...result, cancelled: true };
   }
-  if (offers.length === 0 && context.emptyNote) print(context.emptyNote);
+  if (pending.length === 0 && context.emptyNote) print(context.emptyNote);
   for (const { offer } of choice.declined) declineOffer(session, offer);
-  for (const row of choice.picked) {
+  const rowsToApply = [...early.map((offer) => ({ offer })), ...choice.picked];
+  await context.consent.ensure(
+    gatedNames(rowsToApply.flatMap((row) => row.offer ?? [])),
+  );
+  for (const row of rowsToApply) {
     await applyRow(session, row, context, result);
   }
   for (const update of updates.filter(isApart)) {
@@ -217,7 +290,7 @@ export async function runSkillScreen(session, context) {
     if (!(await askOffer(offer, context.confirm))) continue;
     await applyRow(session, { offer }, context, result);
   }
-  if (offers.length > 0) {
+  if (pending.length > 0) {
     retireSuperseded(session, { catalog: context.catalog, print });
   }
   return result;

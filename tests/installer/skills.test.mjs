@@ -1651,6 +1651,7 @@ for (const [label, answer] of removalCases) {
     if (answer === null) clearConsent(world.ws);
     else recordAnswer(world, answer);
     const result = await world.mca(["update", "--yes"], {
+      interactive: false,
       fetcher: impeccableFetcher(),
     });
     assert.equal(result.code, 0, result.err);
@@ -1681,7 +1682,7 @@ test("impeccable program: refuse then update moves an edited script aside", asyn
 
 test("impeccable program: a catalog program cannot be dodged by adding the skill by spec", async () => {
   writeExpoApp(world.box);
-  await world.mca(quiet, { fetcher: fakeFetcher() });
+  await world.mca(quiet, { interactive: false, fetcher: fakeFetcher() });
   const result = await world.mca(
     ["skills", "add", `${IMPECCABLE.repo}/${IMPECCABLE.path}`, "--yes"],
     {

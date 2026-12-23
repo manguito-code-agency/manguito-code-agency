@@ -22,21 +22,17 @@ import {
 import {
   SHA_A,
   catalogEntry,
+  catalogFetcher,
   catalogFiles,
   fakeFetcher,
   makeWorld,
   repoRoot,
   writeWebRepo,
   recordAnswer,
+  shippedHeads,
 } from "../helpers/mca-fixture.mjs";
 import { skillTree } from "../helpers/skill-tree.mjs";
 
-const shipped = JSON.parse(
-  readFileSync(
-    join(repoRoot, "payload", "core", "skills-catalog.json"),
-    "utf8",
-  ),
-).skills;
 const TASTE = catalogEntry("design-taste-frontend");
 const DIR = ".agents/skills/design-taste-frontend";
 const SKILL = `${DIR}/SKILL.md`;
@@ -54,14 +50,6 @@ beforeEach(() => {
 
 afterEach(() => world.cleanup());
 
-const fetcher = (note = "v1") =>
-  fakeFetcher({
-    files: catalogFiles(note),
-    heads: Object.fromEntries(
-      shipped.map((entry) => [entry.repo, entry.commit]),
-    ),
-  });
-
 const original = () =>
   catalogFiles()[`${TASTE.repo}/${TASTE.path}`].find(
     ([name]) => name === "SKILL.md",
@@ -72,15 +60,20 @@ const lockOf = () =>
 
 async function installTaste(answer) {
   writeWebRepo(world.box);
-  await world.mca(["init", "--yes", "--no-third-party"]);
+  await world.mca(["init", "--yes", "--no-third-party"], {
+    interactive: false,
+  });
   if (answer !== null) recordAnswer(world, answer, TASTE.name);
-  return world.mca(["update", "--yes"], { fetcher: fetcher() });
+  return world.mca(["update", "--yes"], {
+    interactive: false,
+    fetcher: catalogFetcher(),
+  });
 }
 
 describe("withheld", () => {
-  for (const [label, answer] of [
-    ["missing", null],
-    ["refused", "refused"],
+  for (const [label, answer, notice] of [
+    ["missing", null, /is not installed yet; the command at the end/],
+    ["refused", "refused", /run mca\.mjs consent design-taste-frontend allow/],
   ]) {
     test(`consent ${label}: no scripts, no hook, records match the disk`, async () => {
       const result = await installTaste(answer);
@@ -99,10 +92,7 @@ describe("withheld", () => {
         owned.files.filter((file) => file.includes("/scripts/")),
         [],
       );
-      assert.match(
-        result.out,
-        /design-taste-frontend: its program \(scripts\) is not installed until you allow it; run mca\.mjs consent design-taste-frontend allow/,
-      );
+      assert.match(result.out, notice);
       const doctor = await world.mca(["doctor"]);
       assert.match(
         doctor.out,
@@ -130,7 +120,8 @@ describe("a withheld program put back on the disk", () => {
       const before = await world.mca(["doctor"]);
       assert.match(before.out, /WARN\s+design-taste-frontend-program/);
       const result = await world.mca(["update", "--yes"], {
-        fetcher: fetcher(),
+        interactive: false,
+        fetcher: catalogFetcher(),
       });
       assert.equal(result.code, 0, result.err);
       assert.equal(world.exists(`${DIR}/scripts`), false);
@@ -152,7 +143,10 @@ describe("a withheld program put back on the disk", () => {
   test("a clean withheld install is left alone by update", async () => {
     await installTaste(null);
     const text = world.read(SKILL);
-    const result = await world.mca(["update", "--yes"], { fetcher: fetcher() });
+    const result = await world.mca(["update", "--yes"], {
+      interactive: false,
+      fetcher: catalogFetcher(),
+    });
     assert.equal(result.code, 0, result.err);
     assert.equal(world.exists(".agents/.removed"), false);
     assert.equal(world.read(SKILL), text);
@@ -178,7 +172,10 @@ describe("allowed", () => {
   test("allow after a withheld install restores the hook and the scripts", async () => {
     await installTaste(null);
     recordAnswer(world, "allowed", TASTE.name);
-    const result = await world.mca(["update", "--yes"], { fetcher: fetcher() });
+    const result = await world.mca(["update", "--yes"], {
+      interactive: false,
+      fetcher: catalogFetcher(),
+    });
     assert.equal(result.code, 0, result.err);
     assert.equal(world.read(SKILL), original());
     assert.equal(world.exists(SCRIPT), true);
@@ -194,7 +191,8 @@ describe("allowed", () => {
       await installTaste("allowed");
       change();
       const result = await world.mca(["update", "--yes"], {
-        fetcher: fetcher(),
+        interactive: false,
+        fetcher: catalogFetcher(),
       });
       assert.equal(result.code, 0, result.err);
       assert.equal(world.exists(`${DIR}/scripts`), false);
@@ -209,7 +207,10 @@ describe("allowed", () => {
     await installTaste("allowed");
     writeFileSync(join(world.ws, SKILL), `${original()}my note\n`);
     recordAnswer(world, "refused", TASTE.name);
-    const result = await world.mca(["update", "--yes"], { fetcher: fetcher() });
+    const result = await world.mca(["update", "--yes"], {
+      interactive: false,
+      fetcher: catalogFetcher(),
+    });
     assert.equal(result.code, 0, result.err);
     assert.match(result.out, /SKILL\.md moved to \.agents\/\.removed\//);
     const text = world.read(SKILL);
@@ -229,7 +230,10 @@ describe("allowed", () => {
     const edited = `${world.read(SKILL)}my note\n`;
     writeFileSync(join(world.ws, SKILL), edited);
     recordAnswer(world, "allowed", TASTE.name);
-    const result = await world.mca(["update", "--yes"], { fetcher: fetcher() });
+    const result = await world.mca(["update", "--yes"], {
+      interactive: false,
+      fetcher: catalogFetcher(),
+    });
     assert.equal(result.code, 0, result.err);
     assert.match(result.out, /SKILL\.md.*edited locally/);
     assert.equal(world.read(SKILL), edited);
@@ -267,7 +271,9 @@ describe("v1 is replaced", () => {
 
   async function withV1() {
     writeWebRepo(world.box);
-    await world.mca(["init", "--yes", "--no-third-party"]);
+    await world.mca(["init", "--yes", "--no-third-party"], {
+      interactive: false,
+    });
     const session = openSession({
       workspace: world.ws,
       engineHome: world.engine,
@@ -282,7 +288,10 @@ describe("v1 is replaced", () => {
   test("update installs the new skill and removes v1", async () => {
     await withV1();
     assert.deepEqual(names(), [V1]);
-    const result = await world.mca(["update", "--yes"], { fetcher: fetcher() });
+    const result = await world.mca(["update", "--yes"], {
+      interactive: false,
+      fetcher: catalogFetcher(),
+    });
     assert.equal(result.code, 0, result.err);
     assert.equal(names().includes(TASTE.name), true);
     assert.equal(names().includes(V1), false);
@@ -294,7 +303,10 @@ describe("v1 is replaced", () => {
   test("an edited v1 is kept and reported", async () => {
     await withV1();
     writeFileSync(join(world.ws, `.agents/skills/${V1}/SKILL.md`), "mine\n");
-    const result = await world.mca(["update", "--yes"], { fetcher: fetcher() });
+    const result = await world.mca(["update", "--yes"], {
+      interactive: false,
+      fetcher: catalogFetcher(),
+    });
     assert.equal(result.code, 0, result.err);
     assert.equal(names().includes(V1), true);
     assert.equal(names().includes(TASTE.name), true);
@@ -305,7 +317,8 @@ describe("v1 is replaced", () => {
     await withV1();
     writeFileSync(join(world.ws, `.agents/skills/${V1}/SKILL.md`), "mine\n");
     const result = await world.mca(["update", "--yes"], {
-      fetcher: fetcher(),
+      interactive: false,
+      fetcher: catalogFetcher(),
       force: true,
     });
     assert.equal(result.code, 0, result.err);
@@ -314,6 +327,7 @@ describe("v1 is replaced", () => {
   test("v1 stays when the new skill is not installed (offline)", async () => {
     await withV1();
     const result = await world.mca(["update", "--yes"], {
+      interactive: false,
       fetcher: fakeFetcher({ offline: true }),
     });
     assert.equal(names().includes(V1), true);
@@ -658,18 +672,21 @@ describe("a SKILL.md the kit cannot check", () => {
           ]
         : [name, content, executable],
     );
-    const heads = Object.fromEntries(
-      shipped.map((entry) => [entry.repo, entry.commit]),
-    );
-    return fakeFetcher({ files, heads: { ...heads, [TASTE.repo]: head } });
+    return fakeFetcher({
+      files,
+      heads: { ...shippedHeads(), [TASTE.repo]: head },
+    });
   };
 
   const unreadable = '"hooks":\n  Stop: x\n';
 
   test("a first install is refused while the program is withheld", async () => {
     writeWebRepo(world.box);
-    await world.mca(["init", "--yes", "--no-third-party"]);
+    await world.mca(["init", "--yes", "--no-third-party"], {
+      interactive: false,
+    });
     const result = await world.mca(["update", "--yes"], {
+      interactive: false,
       fetcher: fetcherWith(unreadable, TASTE.commit),
     });
     assert.equal(world.exists(DIR), false);
@@ -683,6 +700,7 @@ describe("a SKILL.md the kit cannot check", () => {
     await installTaste(null);
     const before = lockOf();
     const result = await world.mca(["update", "--yes"], {
+      interactive: false,
       fetcher: fetcherWith(unreadable, HEAD_B),
     });
     assert.match(
@@ -698,9 +716,12 @@ describe("a SKILL.md the kit cannot check", () => {
 
   test("allowing the program installs the same file", async () => {
     writeWebRepo(world.box);
-    await world.mca(["init", "--yes", "--no-third-party"]);
+    await world.mca(["init", "--yes", "--no-third-party"], {
+      interactive: false,
+    });
     recordAnswer(world, "allowed", TASTE.name);
     await world.mca(["update", "--yes"], {
+      interactive: false,
       fetcher: fetcherWith(unreadable, TASTE.commit),
     });
     assert.equal(world.exists(SKILL), true);

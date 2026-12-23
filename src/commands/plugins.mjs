@@ -376,7 +376,8 @@ async function unattended(tools, wanted, row) {
     Object.hasOwn(wanted.values, requirement.key),
   );
   if (flags.length === unmet.length && !rejected) {
-    return leftOut(wanted.name, add);
+    const keys = unmet.map(({ requirement }) => requirement.key).join(", ");
+    return leftOut(wanted.name, `missing setting ${keys}; ${add}`);
   }
   const reason = ["its needs are not met", add].filter(Boolean).join("; ");
   return leftOut(wanted.name, reason, {
@@ -409,17 +410,22 @@ async function prepare(tools, row, options) {
     io.out(`${record.name} is already installed.`);
     return null;
   }
-  if (!options.replacing) assertCompatible(tools, fetched);
-  printConsent(tools, record, {
-    description: verified.manifest.description,
-    leftOut: verified.leftOut,
-  });
-  const flags = flagValues(
+  const given = flagValues(
     options.given,
     record.name,
     verified.manifest.requires,
   );
-  const known = { ...storedValues(tools, record), ...flags };
+  if (!options.replacing) {
+    assertCompatible(tools, fetched, {
+      ...storedValues(tools, record),
+      ...given,
+    });
+  }
+  printConsent(tools, record, {
+    description: verified.manifest.description,
+    leftOut: verified.leftOut,
+  });
+  const known = { ...storedValues(tools, record), ...given };
   tellOwnServers(tools, record, known);
   const asking = options.guided;
   const trusted = inOrganization(record);
@@ -452,7 +458,10 @@ async function attempt(name, work) {
   }
 }
 
-function report(io, left) {
+function report(io, installed, left) {
+  if (left.length > 0) {
+    io.out(`Plugins installed: ${installed.join(", ") || "none"}`);
+  }
   for (const { name, reason, lines } of left) {
     for (const line of lines) io.out(line);
     io.out(`Left out ${name}: ${reason}`);
@@ -472,16 +481,11 @@ async function prepareAll(tools, rows, options) {
 async function installAll(tools, results, options) {
   const { io } = tools;
   const left = results.filter((item) => item.reason !== undefined);
-  if (options.named && !options.guided && left.length > 0) {
-    report(io, left);
-    io.out("No plugin was installed.");
-    return 1;
-  }
   const installed = [];
   let active = false;
   for (const { wanted, values } of results.filter((item) => item.wanted)) {
     const done = await attempt(wanted.name, async () => {
-      assertCompatible(tools, wanted.fetched);
+      assertCompatible(tools, wanted.fetched, values);
       active = commit(tools, wanted, values) || active;
       installed.push(wanted.name);
       recordDeclined(tools.openWorkspace, { drop: [wanted.name] });
@@ -492,13 +496,13 @@ async function installAll(tools, results, options) {
     });
     if (done !== null) left.push(done);
   }
-  report(io, left);
+  report(io, installed, left);
   if (active) io.out(NEW_SESSION);
   for (const name of options.given.keys()) {
     if (!installed.includes(name)) noteUnused(tools, options.given, name);
   }
-  const failed = left.some((item) => item.failed);
-  return failed || (options.named && left.length > 0) ? 1 : 0;
+  if (options.named) return left.length > 0 ? 1 : 0;
+  return options.guided && left.some((item) => item.failed) ? 1 : 0;
 }
 
 const namedRows = (names) =>

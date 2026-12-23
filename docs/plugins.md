@@ -308,12 +308,14 @@ The plugin name is the manifest `name`; by convention the repository is `mca-plu
 
 `mca init` and `mca update` offer the organization's plugins that are not installed; `mca plugins` also lists the installed ones, where unticking removes. A plugin starts ticked at `init` and `update` when its `recommend` is true and it is not in `plugins.declined`. After one summary and `[Y/n]`, each plugin shows its consent screen and has its requirements checked. An offered plugin left unticked, one you answer no to, and a removed one go to `plugins.declined` in `kit.json`. `needs:` on a row only looks: no program runs before you accept. A plugin whose `systems` leave out this one is listed as `not for this OS`: it cannot be ticked or recommended, and `mca plugin add` and `--plugins` refuse it with that reason.
 
+With `--plugins`, a plugin that is left out (a clash, an unmet need, a missing setting, a source outside the organization) does not stop the others. The run ends with what was installed and what was left out, each with its reason and fix. The exit code is 1 when a plugin you named was left out, and 0 when only a recommended one was (`--yes`).
+
 ### Activation
 
 [Contracts 5a](contracts.md#5a-compiled-plugins) says what is written where. In short:
 
 - a rule, path rule, role or `SKILL.md` may not import a file with `@path` or run commands when it loads ([Text a harness reads](#text-a-harness-reads));
-- a server of yours with a plugin connector's name: a user-level Claude Code entry does not stop the install (the workspace entry wins there, once you approve it, and yours stays as it is elsewhere; the install and the update say so, once the settings have selected the connector). A local-scope entry for this workspace, one already in the workspace's connector files, a `kit.json` one or a shipped one refuses it. A user-level Antigravity entry refuses it too when the plugin targets Antigravity, because Antigravity does not document which one wins;
+- a server of yours with a plugin connector's name: a user-level Claude Code entry does not stop the install (the workspace entry wins there, once you approve it, and yours stays as it is elsewhere; the install and the update say so, once the settings have selected the connector). A local-scope entry for this workspace, one already in the workspace's connector files, a `kit.json` one or a shipped one refuses it. A user-level Antigravity entry refuses it too when the plugin targets Antigravity, because Antigravity does not document which one wins. Only the connectors of the chosen adapter are checked, and the refusal names the settings file and the server, and the choices: another adapter, or removing the entry. The kit never edits your user-level settings;
 - a plugin with `systems` that leaves out this one is not compiled here, and `mca doctor` says so;
 - everything is compiled from the signed lock and the hash-checked files; a changed plugin file stops that plugin's compile and `mca doctor` says so;
 - a name already taken (role, skill, path rule, connector) refuses the install;

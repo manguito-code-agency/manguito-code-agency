@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { resolveWorkspace } from "../compiler/workspace.mjs";
 import { createInterface } from "node:readline/promises";
+import { agentMarkers, agentNote } from "../agent-session.mjs";
 import {
   GATED_SKILLS,
   PROGRAM_FACTS,
@@ -45,6 +46,13 @@ async function runConsentWrite(action, workspace, skill, deps) {
   const isTty =
     deps.isTty ?? (() => Boolean(process.stdin.isTTY && process.stdout.isTTY));
   const ask = deps.ask ?? askTyped;
+  const markers = agentMarkers(deps.env ?? process.env);
+  if (markers.length > 0) {
+    writeErr(
+      `Refused: the consent answer is written only from your own terminal. ${agentNote(markers)}\n`,
+    );
+    return 1;
+  }
   if (!isTty()) {
     writeErr(
       "Refused: the consent answer is written only from your own terminal (stdin and stdout must be a TTY).\n",

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir as osHomedir } from "node:os";
-import { join, posix } from "node:path";
+import { join, posix, sep } from "node:path";
 import { canonicalPath } from "../canonical-path.mjs";
 import {
   readConnectors,
@@ -52,21 +52,22 @@ function serverNames(config) {
 }
 
 function userServers(workspace, homedir, env) {
-  const own = env.CLAUDE_CONFIG_DIR;
-  const claude = jsonAt(join(own || homedir, ".claude.json"));
+  const claude = jsonAt(claudeUserConfig(homedir, env));
   return {
     user: serverNames(claude),
     local: [workspace, canonicalPath(workspace)].flatMap((folder) =>
       serverNames(claude.projects?.[folder]),
     ),
-    global: serverNames(
-      jsonAt(join(homedir, ".gemini", "config", "mcp_config.json")),
-    ),
+    global: serverNames(jsonAt(antigravityUserConfig(homedir))),
   };
 }
 
-function projectServers(workspace, entries) {
-  return [mcpRel, antigravityMcpRel].flatMap((rel) => {
+function projectServers(
+  workspace,
+  entries,
+  files = [mcpRel, antigravityMcpRel],
+) {
+  return files.flatMap((rel) => {
     const owned = entries.find((entry) => entry.path === rel)?.keys ?? [];
     return serverNames(jsonAt(join(workspace, rel))).filter(
       (name) => !owned.includes(`mcpServers.${name}`),
@@ -90,13 +91,27 @@ function coreRoleNames(coreDir) {
   );
 }
 
+function shownPath(path, homedir) {
+  return path.startsWith(`${homedir}${sep}`)
+    ? `~${path.slice(homedir.length)}`
+    : path;
+}
+
+const antigravityUserConfig = (homedir) =>
+  join(homedir, ".gemini", "config", "mcp_config.json");
+
+const claudeUserConfig = (homedir, env) =>
+  join(env.CLAUDE_CONFIG_DIR || homedir, ".claude.json");
+
 function takenNames({ workspace, coreDir, kit, homedir, env, entries }) {
   const own = userServers(workspace, homedir, env);
+  const antigravity = shownPath(antigravityUserConfig(homedir), homedir);
+  const claude = shownPath(claudeUserConfig(homedir, env), homedir);
   return {
     global: new Map(
       own.global.map((name) => [
         name,
-        "a server of your own Antigravity settings",
+        `a server of your own Antigravity settings (${antigravity})`,
       ]),
     ),
     roles: new Map(
@@ -110,13 +125,18 @@ function takenNames({ workspace, coreDir, kit, homedir, env, entries }) {
     connectors: new Map([
       ...own.local.map((name) => [
         name,
-        "a local-scope server of your own settings, which wins over the workspace's",
+        `a local-scope server of your own settings, which wins over the workspace's (${claude})`,
       ]),
-      ...projectServers(workspace, entries).map((name) => [
-        name,
-        "a server already in this workspace's connector files",
+      ...[mcpRel, antigravityMcpRel].flatMap((rel) =>
+        projectServers(workspace, entries, [rel]).map((name) => [
+          name,
+          `a server already in this workspace's connector files (${rel})`,
+        ]),
+      ),
+      ...readConnectors(kit).map((item) => [
+        item.name,
+        "a kit.json connector (.agents/kit.json)",
       ]),
-      ...readConnectors(kit).map((item) => [item.name, "a kit.json connector"]),
       ...shippedNames().map((name) => [name, "a connector the kit ships"]),
     ]),
   };
@@ -425,7 +445,10 @@ export function compilePlugins({
     const own = takenFor(taken, record, targets);
     let found;
     try {
-      found = withoutTaken(loadItems(workspace, record, kit), own);
+      found = withoutTaken(
+        chosenOnly(loadItems(workspace, record, kit), record.choices),
+        own,
+      );
     } catch (error) {
       holdSettings(result, record, own, targets, mine);
       hold(result, record, error);
@@ -443,6 +466,78 @@ export function compilePlugins({
   return result;
 }
 
+const chosenOnly = (items, values) => ({
+  ...items,
+  connectors: items.connectors.filter((item) => isWanted(item, values)),
+});
+
+function otherAdapters(record, item, taken) {
+  const { connectors = [], requires = [] } = record.contributions;
+  const setting = requires.find(
+    (one) => one.kind === "config" && one.key === item.when?.config,
+  );
+  return (setting?.choices ?? []).filter(
+    (choice) =>
+      choice !== item.when.is &&
+      connectors
+        .filter((other) => other.when?.config === setting.key)
+        .filter((other) => isWanted(other, { [setting.key]: choice }))
+        .every((other) => !taken.connectors.has(other.name)),
+  );
+}
+
+function clashFix(record, item, taken) {
+  const choices = [];
+  const others = otherAdapters(record, item, taken);
+  if (others.length > 0) {
+    choices.push(
+      `add --plugin-config ${record.name}.${item.when.config}=${others.length === 1 ? others[0] : `<${others.join("|")}>`}`,
+    );
+  }
+  const owner = taken.connectors.get(item.name);
+  if (owner.startsWith("plugin ")) {
+    choices.push(`remove that plugin (mca ${owner.replace(" ", " remove ")})`);
+  } else if (owner.includes("your own")) {
+    choices.push(
+      `remove your own "${item.name}" entry from that file (the kit never edits it)`,
+    );
+  } else if (owner !== "a connector the kit ships") {
+    choices.push(`remove the "${item.name}" entry from that file`);
+  }
+  return choices.length === 0 ? "" : `; fix: ${choices.join(", or ")}`;
+}
+
+function takenForRecord({ record, locked, kit, ...place }) {
+  const taken = takenNames({ ...place, kit, entries: locked.entries });
+  for (const other of locked.plugins) {
+    if (other.name !== record.name) claim(taken, other);
+  }
+  return takenFor(taken, record, enabledTargets(kit));
+}
+
+export function settingsProblem({
+  workspace,
+  coreDir,
+  kit,
+  homedir = osHomedir(),
+  env = process.env,
+  locked,
+  record,
+  values,
+}) {
+  const place = { workspace, coreDir, kit, homedir, env, locked, record };
+  const taken = takenForRecord(place);
+  const server = (record.contributions.connectors ?? []).find(
+    (item) =>
+      isWanted(item, values) &&
+      !isWanted(item, record.choices) &&
+      taken.connectors.has(item.name),
+  );
+  if (server === undefined) return null;
+  const owner = taken.connectors.get(server.name);
+  return `connector ${server.name} is also ${owner}${clashFix(record, server, taken)}`;
+}
+
 export function installProblem({
   workspace,
   coreDir,
@@ -451,28 +546,25 @@ export function installProblem({
   env = process.env,
   locked,
   record,
+  values = {},
   files,
 }) {
-  const taken = takenNames({
-    workspace,
-    coreDir,
-    kit,
-    homedir,
-    env,
-    entries: locked.entries,
-  });
-  for (const other of locked.plugins) {
-    if (other.name !== record.name) claim(taken, other);
-  }
+  const place = { workspace, coreDir, kit, homedir, env, locked, record };
+  const own = takenForRecord(place);
   const content = new Map(files.map((file) => [file.path, file.content]));
   const items = pluginItems(record.name, record.contributions, {
     paths: [...content.keys()],
     read: (path) => content.get(path),
     kit,
   });
-  const own = takenFor(taken, record, enabledTargets(kit));
-  const [clash] = withoutTaken(items, own).clashes;
-  if (clash !== undefined) return clash;
+  const chosen = chosenOnly(items, values);
+  const [clash] = withoutTaken(chosen, own).clashes;
+  if (clash !== undefined) {
+    const server = chosen.connectors.find((item) =>
+      clash.startsWith(`connector ${item.name} `),
+    );
+    return server === undefined ? clash : clash + clashFix(record, server, own);
+  }
   const foreign = items.skills
     .flatMap((skill) =>
       enabledTargets(kit).map((target) => `${target.skillsDir}/${skill.name}`),

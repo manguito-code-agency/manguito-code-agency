@@ -45,6 +45,18 @@ const RELEASES = [
     ],
     offers: [],
   },
+  {
+    version: "0.3.2",
+    lines: [
+      "mca init and mca update ask one question for all helper scripts that have no answer, not one per skill",
+      "behaviour change: --yes in your own terminal now allows those helper scripts and says how to undo it; a no you gave stays; without a terminal nothing is allowed and the run ends with one command to paste",
+      "a terminal an agent started no longer counts as yours for helper scripts or --trust-plugin",
+      "one skill that fails its upstream check no longer stops the other skills or workspaces",
+      "--plugins: a plugin that cannot be installed no longer stops the others; the run lists each one left out with its reason and fix",
+      "the guard asks before an agent runs mca init, update or --yes through a program that fakes a terminal",
+    ],
+    offers: [],
+  },
 ];
 
 function coreParts(version) {
