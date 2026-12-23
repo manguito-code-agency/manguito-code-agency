@@ -8,7 +8,7 @@ For anyone who already has agents, commands, hooks and a `CLAUDE.md` written by 
 2. Run a dry run and read it:
 
    ```sh
-   npx -y github:manguito-code-agency/manguito-code-agency#v0.3.1 init --dry-run
+   npx -y github:manguito-code-agency/manguito-code-agency#v0.3.2 init --dry-run
    ```
 
 ## What maps where

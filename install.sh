@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-TAG="v0.3.1"
+TAG="v0.3.2"
 SPEC="${MCA_INSTALL_SPEC:-github:manguito-code-agency/manguito-code-agency#${TAG}}"
 
 fail() {

@@ -4,10 +4,10 @@ Agent: read this page and follow the steps in order. Do not skip the questions t
 
 Most agent shells are not interactive: every question `mca` would ask is then answered no. Some harnesses give their shell a real terminal; `mca` still does not treat it as the user's when `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_SESSION_ID`, `ANTIGRAVITY_AGENT` or `ANTIGRAVITY_CONVERSATION_ID` is set. Either way, ask the user in chat (the question tool of your harness when it has one), and pass `--yes` only after the user said yes. Outside a terminal `mca` prints plain `[i/n] Label...` lines instead of a spinner and no banner; that is normal.
 
-Everything below is pinned to release `v0.3.1`. Do not swap the tag for `main` or any other ref.
+Everything below is pinned to release `v0.3.2`. Do not swap the tag for `main` or any other ref.
 
 ```sh
-MCA="npx -y github:manguito-code-agency/manguito-code-agency#v0.3.1"
+MCA="npx -y github:manguito-code-agency/manguito-code-agency#v0.3.2"
 ```
 
 ## Other ways to install
@@ -15,11 +15,11 @@ MCA="npx -y github:manguito-code-agency/manguito-code-agency#v0.3.1"
 Both lines run the same installer. The first is for a person who wants an agent to do the steps on this page; the second is a shell line.
 
 ```
-Read https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.1/INSTALL.md and follow it to set up this workspace.
+Read https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.2/INSTALL.md and follow it to set up this workspace.
 ```
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.2/install.sh | sh
 ```
 
 The curl line checks Node 22+, refuses to run inside a git work tree, then runs the npx command above. Flags pass through: `... | sh -s -- --dry-run`. It needs a POSIX shell; on Windows use the npx line.
@@ -302,7 +302,7 @@ Use `--engine <dir>` (or its alias `--engine-dir <dir>`) when the engine is not 
 
 Use this only when Node 22+ cannot be installed. You get the roles, rules and skills as files; you do not get the generated agent files, merged settings or hooks.
 
-1. Download the release archive `https://github.com/manguito-code-agency/manguito-code-agency/archive/refs/tags/v0.3.1.tar.gz` and unpack it in a folder outside any git repo, for example next to your workspace. This is the engine.
+1. Download the release archive `https://github.com/manguito-code-agency/manguito-code-agency/archive/refs/tags/v0.3.2.tar.gz` and unpack it in a folder outside any git repo, for example next to your workspace. This is the engine.
 2. In the workspace, create `.agents/` and `.agents/skills/`.
 3. Link (or copy) `<engine>/payload/core` to `.agents/core`, and each folder in `<engine>/payload/skills/` to `.agents/skills/<name>`.
 4. For Claude Code, link each skill again into `.claude/skills/<name>`.
