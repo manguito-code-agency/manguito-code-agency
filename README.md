@@ -93,18 +93,35 @@ Every workspace links to the one engine, so one `upgrade` updates them all. Rule
 
 ## Quick start
 
-Open a session from the workspace folder. All lines use release `v0.3.3`.
+You need a folder that holds your repos, for example `shop/` with `shop-api/` and `shop-web/` inside. All lines use release `v0.3.3`; the pictures are from a real install of it on macOS.
 
-1. Run the installer in that folder. It shows the plan and asks before it applies anything. Add `--dry-run` to see the plan without writing anything.
+1. **Run the installer** in that folder:
 
    ```sh
    npx -y github:manguito-code-agency/manguito-code-agency#v0.3.3 init
    ```
 
-2. Check the install. `mca` is not on your PATH after the install: `init` ends by printing the exact command that runs the kit CLI (`node <engine>/current/bin/mca.mjs <command>`); the npx line above with the command added works too. Run it with `status` (workspace, engine, version, harnesses, links) and `doctor` (one line per health check).
-3. Open your next session from the workspace folder.
+   It lists the read and check commands your agent could run without asking, and you say yes or no. Then it asks about the optional status line. Enter means no.
 
-`init` ends with a note on which model to run the lead on in Antigravity.
+   <img src=".github/screenshots/init-permissions.png" alt="The installer in a terminal: the mango logo with version, engine, harnesses, roles and models, then the list of 19 permission rules and the question whether to allow them." width="701">
+
+2. **Read the plan, then apply it.** It shows every file it would create, and every third-party skill it picked for your repos with its source and license. Nothing is installed until you answer `y`. Add `--dry-run` to see the plan and stop there.
+
+   <img src=".github/screenshots/init-plan.png" alt="The install plan in a terminal: the workspace with two repos, the files to create or link, 20 third-party skills with source and license, and the question whether to apply the plan." width="701">
+
+   Two of those skills (`impeccable` and `design-taste-frontend`) come with helper scripts. If one is in your plan, `init` says what the scripts do and asks before it turns them on.
+
+3. **Pick plugins**, or none: `n` clears the list, enter confirms, and it asks once more before it applies. The recommended ones start ticked. See [Plugins](#plugins).
+
+   <img src=".github/screenshots/init-plugins.png" alt="The top of the plugin list in a terminal: blender, code-intel, frame-trace, phone-notify and tracker with checkboxes, license and needs; code-intel and tracker are ticked." width="701">
+
+4. **Check the install.** `mca` is not on your PATH: `init` ends by printing the exact command that runs it, `node <engine>/current/bin/mca.mjs <command>`. Run it with `doctor` for one line per health check, or with `status` for the version, engine, harnesses and skills. The npx line above with the command added works too.
+
+   <img src=".github/screenshots/doctor.png" alt="The doctor command in a terminal: 35 checks, all OK, ending with the line Doctor: no failures." width="701">
+
+5. **Open Claude Code or Antigravity from that folder**, not from a repo inside it. Claude Code asks once whether you trust the folder; the permission rules work after you accept.
+
+`init` also prints which model to run the lead on in Antigravity.
 
 Other ways to install. Paste this into an agent: it checks the folder, shows the plan, and asks before it applies anything.
 
@@ -133,6 +150,10 @@ npx -y github:manguito-code-agency/manguito-code-agency#v0.3.3 update
 
 #### Skill list
 
+<img src=".github/screenshots/update-skills.png" alt="The skill list during an update in a terminal: 13 updates and 5 new skills, all ticked, each with its version change or source and its license." width="701">
+
+Here a mobile repo was added to the workspace after the install, so the update also offers five skills for it.
+
 `mca update`, `mca skills update` and `mca skills add` (no name; new skills only) show one checkbox list: up and down move, space ticks, `a` ticks all, `n` none, enter confirms, `q` or Esc leaves everything as it is. Updates whose license did not change and every new default or stack skill start ticked. Enter shows `<n> updates, <m> new skills. Apply? [Y/n]`. An unticked update is left out of this run and offered again next time. An unticked new skill is not offered again once you confirm the summary, which counts it as `not wanted`: it is recorded in `kit.json` as `mca skills remove` does, and `mca skills add <name>` gets it back. Cancel, `n` at the summary and a failed download record nothing. Never on the list, asked one by one `[y/N]` after it: a skill pinned by `kit.json`, an update that changes the license (its `license:` line, the catalog's license or a license file in the skill folder), and the permissions question. A pin written by an earlier kit update is asked that way once. The list needs a terminal that reads single keys; `--yes` and non-interactive runs show none.
 
 `init` and `update` also ask once whether to add the kit's status line (Claude Code only, default no, never under `--yes`). `--statusline on|off` answers it without a terminal. A status line you already have, in user, project, local or managed settings, is never replaced: the kit prints the command to put in front of yours. `uninstall` removes only the exact entry it wrote, then the saved figures.
@@ -147,7 +168,15 @@ It removes links, generated agents, the kit's blocks and keys, the allow rules i
 
 ## Plugins
 
-A plugin is a separate repository that adds roles, rules, skills, connectors or hooks to a workspace. The official ones live in the `manguito-code-agency` organization on GitHub. While it has no plugins, `mca init` and `mca update` say so in one line and carry on.
+A plugin is a separate repository that adds roles, rules, skills, connectors or hooks to a workspace. The official ones live in the `manguito-code-agency` organization on GitHub, and `mca plugins` shows the full list. For example:
+
+| Plugin                                                                          | What it does                                                                                   |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [tracker](https://github.com/manguito-code-agency/mca-plugin-tracker)           | Reads and updates issues in Linear or GitHub Issues                                            |
+| [code-intel](https://github.com/manguito-code-agency/mca-plugin-code-intel)     | Code search and symbol tools for every repo in a workspace                                     |
+| [phone-notify](https://github.com/manguito-code-agency/mca-plugin-phone-notify) | Pings your phone when an agent needs you, through ntfy, a webhook or a connected Android phone |
+| [frame-trace](https://github.com/manguito-code-agency/mca-plugin-frame-trace)   | Records an Android screen and checks animations frame by frame                                 |
+| [blender](https://github.com/manguito-code-agency/mca-plugin-blender)           | 3D models for web apps, games and 3D printing with Blender                                     |
 
 - `mca plugins`: one checkbox list of installed and available plugins. Tick to add, untick to remove.
 - `mca init` and `mca update` offer the ones that are not installed, pre-ticking those recommended for your workspace. `--plugins <a,b>` installs exactly those (one that cannot be installed is left out with its reason and fix, the others are installed, and the exit code is 1), `--no-plugins` skips the search.
@@ -171,8 +200,8 @@ A tracker plugin connects the workspace to Linear or GitHub Issues. Add one with
 ## Platforms
 
 - CI runs the tests on macOS only. Linux and Windows are supported by the code but are not tested in CI.
-- Windows uses copies instead of links in the workspace, and the engine's `current` pointer is a junction, so no Developer Mode or elevated shell is needed. Windows is not tested in CI or by hand. Antigravity on Windows is unverified.
-- Third-party skills reach Claude Code through `.claude/skills/`: a link, or a copy on Windows, with `--copy` or with `links.mode: "copy"`. No Developer Mode is needed. The Windows path has not been run on a real Windows machine.
+- Windows uses copies instead of links in the workspace, and the engine's `current` pointer is a junction, so no Developer Mode or elevated shell is needed. Windows is not part of CI. For 0.3.3, the install, the updates from 0.2.3 and 0.3.2 and the skill copies were run on a GitHub-hosted Windows machine. Antigravity on Windows is unverified.
+- Third-party skills reach Claude Code through `.claude/skills/`: a link, or a copy on Windows, with `--copy` or with `links.mode: "copy"`.
 - `install.sh` is POSIX `sh` and needs a POSIX shell. On Windows use the npx line, or paste the INSTALL.md line into an agent.
 
 ## Reference

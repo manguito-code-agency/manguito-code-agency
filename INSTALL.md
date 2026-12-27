@@ -147,7 +147,7 @@ It prints what the program does and waits for a typed `yes`. Then run `$MCA upda
 
 ## Plugins
 
-Plugins are optional. The official ones are in the `manguito-code-agency` organization on GitHub; while it has no plugins, the kit prints one line and carries on.
+Plugins are optional. The official ones are in the `manguito-code-agency` organization on GitHub.
 
 1. Run `$MCA plugin search` and show the user the list. Ask in chat which ones they want.
 2. Pass their answer: `--plugins a,b` on `init` or `update`, or `--no-plugins`. Without either, `--yes` installs the recommended plugins of the official organization only.
@@ -175,7 +175,7 @@ Antigravity accepts the model aliases `inherit`, `flash_lite`, `flash` and `pro`
 - Third-party skills are written under `.agents/skills/`, and Claude Code gets a copy in `.claude/skills/<name>`. If an earlier release left that side missing, `$MCA upgrade` makes it from the installed files, without fetching. A copy you edited is kept until you pass `--force`. Agents cannot edit `.claude/skills/impeccable` or `.claude/skills/design-taste-frontend`, also when you made that folder yourself.
 - Keep the engine under your user profile. `$MCA doctor` warns when it is outside it, or inside a OneDrive folder. If OneDrive moved your Documents folder, pass `--engine <dir>` with a folder outside OneDrive.
 - Claude Code 2.1.139 or newer is needed for the hooks (`$MCA doctor` shows `claude-version`); 2.1.295 or newer makes a guard that times out block the call (`guard-timeout`). Antigravity on Windows is unverified.
-- Windows is not tested in CI or by hand.
+- Windows is not part of CI. For 0.3.3, the install, the updates from 0.2.3 and 0.3.2 and the skill copies were run on a GitHub-hosted Windows machine.
 
 ## Update
 
