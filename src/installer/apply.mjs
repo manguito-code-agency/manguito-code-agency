@@ -11,7 +11,7 @@ import { homedir as osHomedir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createBackups, moveAside } from "./backup.mjs";
-import { createConfinement, InstallerError } from "./confine.mjs";
+import { createConfinement, InstallerError, requirePlain } from "./confine.mjs";
 import { isInside } from "../../payload/core/lib/hooks/paths.mjs";
 import { findChildRepos } from "./detect.mjs";
 import {
@@ -42,8 +42,10 @@ import {
   listSkillNames,
   listTree,
   payloadSource,
+  skillFolders,
   treeHash,
 } from "./links.mjs";
+import { clearStaging, releaseMirror, syncMirror } from "./skill-mirror.mjs";
 import {
   BLOCK_FILES,
   KIT_REL,
@@ -66,6 +68,7 @@ import { syncStatusLine } from "./statusline.mjs";
 import { removeJsonKey } from "./json-text.mjs";
 import { plainSteps } from "./steps.mjs";
 import { extractBlock } from "./md-block.mjs";
+import { withCurrentMarkers } from "../../payload/core/lib/compiler/managed-block.mjs";
 import { removeFile, ruleMarks } from "./plugin-unwire.mjs";
 import { retireRenamed } from "./rename-migration.mjs";
 import {
@@ -344,6 +347,26 @@ export function seedWorkspace(session, { engineExplicit, harnessOverride }) {
   ensureDir(session, ".agents/memory");
 }
 
+function assertSkillFolders(session, kit) {
+  const paths = [
+    ...session.manifest.list().map((entry) => entry.path),
+    ...session.manifest.thirdPartyList().flatMap((owned) => owned.files),
+  ];
+  for (const rel of skillFolders(kit, paths)) {
+    requirePlain(session.ws, rel, { kind: "folder" });
+  }
+}
+
+function copySource(session, item) {
+  if (!item.needs) return item.target;
+  const source = canonicalPath(item.target);
+  const shipped = payloadSource(session.engineRoot, item.needs);
+  if (!sameRealPath(source, shipped)) {
+    requirePlain(session.ws, item.needs, { kind: "folder" });
+  }
+  return source;
+}
+
 function applyLink(session, item, blocked) {
   const { confinement, manifest, report } = session;
   if (item.needs && blocked.has(item.needs)) {
@@ -371,9 +394,10 @@ function applyLink(session, item, blocked) {
     manifest.upsert({ path: item.rel, mode: "linked", target: item.expected });
     return;
   }
-  const hash = treeHash(item.target);
+  const source = copySource(session, item);
+  const hash = treeHash(source);
   if (item.state === "copy-edited") {
-    copyTree(confinement, item.target, `.agents/.upgrade/${item.rel}.new`);
+    copyTree(confinement, source, `.agents/.upgrade/${item.rel}.new`);
     report.conflict(item.rel, `.agents/.upgrade/${item.rel}.new`);
     return;
   }
@@ -382,7 +406,7 @@ function applyLink(session, item, blocked) {
     return;
   }
   if (item.state !== "absent") confinement.remove(item.rel);
-  copyTree(confinement, item.target, item.rel);
+  copyTree(confinement, source, item.rel);
   report.change("copy", item.rel);
   manifest.upsert({ path: item.rel, mode: "copied", sha256: hash });
 }
@@ -442,6 +466,7 @@ function settleCore(session) {
 export function applyLinks(session) {
   const { ws, engineRoot, manifest, report, payloadRoot } = session;
   const kit = sessionKit(session);
+  assertSkillFolders(session, kit);
   const specs = linkSpecs({
     workspace: ws,
     engineRoot,
@@ -485,6 +510,11 @@ export function applyLinks(session) {
     manifest.remove(entry.path);
   }
   retireRenamed(session);
+  clearStaging(session);
+  for (const owned of manifest.thirdPartyList()) {
+    if (session.options.releaseMirrors) releaseMirror(session, owned);
+    else syncMirror(session, owned, { announce: true });
+  }
 }
 
 function isGeneratedPath(path) {
@@ -690,8 +720,9 @@ export function applySync(session) {
   const conflicted = new Set();
   for (const [path, text] of stash) {
     const next = readFileSync(locked.check(path), "utf8");
-    if (next === text) continue;
-    locked.writeFile(path, text);
+    const kept = BLOCK_FILES.includes(path) ? withCurrentMarkers(text) : text;
+    if (next === text || next === kept) continue;
+    locked.writeFile(path, kept);
     conflicted.add(path);
     if (digestOf(path, next) === manifest.get(path)?.sha256) continue;
     const newPath = `.agents/.upgrade/${path}.new`;

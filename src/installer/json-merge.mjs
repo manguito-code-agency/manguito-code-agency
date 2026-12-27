@@ -1,3 +1,4 @@
+import { isMarkedCommand } from "../../payload/core/lib/compiler/hooks/marked.mjs";
 import { parseJsonObject } from "../../payload/core/lib/json-object.mjs";
 
 export { parseJsonObject };
@@ -191,26 +192,6 @@ export function releaseOwnedItems(current, path, previous = {}) {
 
 export function isEmptyObject(value) {
   return isObject(value) && Object.keys(value).length === 0;
-}
-
-const CHAINING = /[;&|<>`$()\r\n]/;
-
-function runsOnlyKit(command, shellForm) {
-  if (command === shellForm) return true;
-  if (!command.startsWith(`${shellForm} `)) return false;
-  return !CHAINING.test(command.slice(shellForm.length));
-}
-
-function isMarkedCommand(hook, marker) {
-  const { command, args } = hook ?? {};
-  if (command === "node" && Array.isArray(args)) {
-    return args[0] === marker.script && args[1] === (marker.verb ?? "hook");
-  }
-  return (
-    typeof command === "string" &&
-    marker.shellForm !== undefined &&
-    runsOnlyKit(command, marker.shellForm)
-  );
 }
 
 function isKitCommand(hook, markers) {

@@ -17,7 +17,7 @@ const DEEP_KIT_FOLDERS = [
 ];
 const SKIPPED_IN_KIT = new Set([".agents/state", ".agents/memory"]);
 const SKIPPED_IN_WORKSPACE = new Set(["node_modules", ".git", ...KIT_ROOTS]);
-const MAX_KIT_ENTRIES = 5000;
+const MAX_KIT_ENTRIES = 100000;
 const MAX_KIT_DEPTH = 8;
 const MAX_WORKSPACE_DIRS = 20000;
 const MAX_WORKSPACE_DEPTH = 8;
@@ -44,7 +44,7 @@ function hasGit(ws, rel) {
   );
 }
 
-function scanDeepKitFolders(ws) {
+function scanDeepKitFolders(ws, maxEntries) {
   let seen = 0;
   const queue = DEEP_KIT_FOLDERS.map((rel) => ({ rel, depth: 0 }));
   while (queue.length > 0) {
@@ -56,7 +56,7 @@ function scanDeepKitFolders(ws) {
         queue.push({ rel: `${rel}/${entry.name}`, depth: depth + 1 });
       }
     }
-    if (seen > MAX_KIT_ENTRIES) return { tooBig: rel };
+    if (seen > maxEntries) return { tooBig: rel };
   }
   return null;
 }
@@ -73,8 +73,8 @@ function findShallowKitGit(ws) {
   return null;
 }
 
-function findGitInKit(ws) {
-  return scanDeepKitFolders(ws) ?? findShallowKitGit(ws);
+function findGitInKit(ws, maxEntries) {
+  return scanDeepKitFolders(ws, maxEntries) ?? findShallowKitGit(ws);
 }
 
 function isBareLayout(names) {
@@ -248,9 +248,9 @@ function worktreeProblem(ws, { dotGit, gitDir: bareDir, repo }) {
   return null;
 }
 
-export function kitSafetyProblems(ws) {
+export function kitSafetyProblems(ws, { maxEntries = MAX_KIT_ENTRIES } = {}) {
   const problems = [];
-  const git = findGitInKit(ws);
+  const git = findGitInKit(ws, maxEntries);
   if (git?.rel !== undefined) {
     problems.push({
       id: "kit-git",

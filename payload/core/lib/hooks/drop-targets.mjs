@@ -96,6 +96,20 @@ function transferArguments(name, args) {
   return { operands, folder };
 }
 
+const NO_TARGET_FOLDER = /^(?:-[a-zA-Z]*T[a-zA-Z]*|--no-target-directory)$/;
+const NO_DEREFERENCE = /^(?:-[a-zA-Z]*n[a-zA-Z]*|--no-dereference)$/;
+const ENDS_INSIDE = /[/\\]\.?$/;
+
+function replacedFolders(name, args, target) {
+  if (name !== "mv" && name !== "ln") return [];
+  const forced =
+    args.some((arg) => NO_TARGET_FOLDER.test(arg)) ||
+    (name === "ln" &&
+      (args.some((arg) => NO_DEREFERENCE.test(arg)) ||
+        !ENDS_INSIDE.test(target)));
+  return [{ path: target, forced }];
+}
+
 function transferDrops(name, args) {
   const { operands, folder } = transferArguments(name, args);
   const linksHere = folder === null && operands.length === 1 && name === "ln";
@@ -118,7 +132,11 @@ function transferDrops(name, args) {
     writes.push(landed);
     unnamed.push(landed);
   }
-  return { writes, unnamed, patterns };
+  if (name === "cp" && args.some((arg) => NO_TARGET_FOLDER.test(arg))) {
+    unnamed.push(target);
+  }
+  const over = folder === null ? replacedFolders(name, args, target) : [];
+  return { writes, unnamed, patterns, over };
 }
 
 function unpacked(folder, members) {

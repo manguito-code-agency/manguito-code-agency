@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import {
@@ -339,4 +340,55 @@ test("doctor accepts the forward agency.mjs and flags any other file by that nam
     line,
     /\.agents\/core\/bin\/agency\.mjs is the old CLI, not the forward/,
   );
+});
+
+const OWN_RULE = "Bash(node .agents/core/bin/agency.mjs memory *)";
+const EOLS = [
+  ["LF", "\n"],
+  ["CRLF", "\r\n"],
+];
+
+for (const [label, eol] of EOLS) {
+  test(`upgrade renames the markers of an edited block and keeps its text (${label})`, async () => {
+    await legacyWorkspace([]);
+    const edited = world
+      .read("AGENTS.md")
+      .replace("agency:begin -->\n", "agency:begin -->\nmy own line\n")
+      .replaceAll("\n", eol);
+    writeFileSync(join(world.ws, "AGENTS.md"), edited);
+    const result = await world.mca(["upgrade"]);
+    assert.equal(result.code, 0, result.err);
+    assert.equal(
+      world.read("AGENTS.md"),
+      edited
+        .replace("agency:begin", "mca:begin")
+        .replace("agency:end", "mca:end"),
+    );
+    assert.equal(world.exists(".agents/.upgrade/AGENTS.md.new"), true);
+    const doctor = await world.mca(["doctor"]);
+    assert.match(doctor.out, /OK\s+renamed:/);
+  });
+}
+
+test("a permission rule of the person's own survives upgrade and is named by doctor", async () => {
+  await legacyWorkspace([]);
+  const settings = world.json(".claude/settings.json");
+  settings.permissions = { ...settings.permissions };
+  settings.permissions.allow = [
+    ...(settings.permissions.allow ?? []),
+    OWN_RULE,
+  ];
+  writeFileSync(
+    join(world.ws, ".claude/settings.json"),
+    `${JSON.stringify(settings, null, 2)}\n`,
+  );
+  await world.mca(["upgrade"]);
+  const upgraded = world.read(".claude/settings.json");
+  assert.equal(
+    world.json(".claude/settings.json").permissions.allow.includes(OWN_RULE),
+    true,
+  );
+  const doctor = await world.mca(["doctor"]);
+  assert.match(doctor.out, /your own permission rule/);
+  assert.equal(world.read(".claude/settings.json"), upgraded);
 });

@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, lstatSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { ENGINE_KIT } from "../../workspace-trust.mjs";
 import { FAKED_TERMINAL_ASK, fakesOwnerTerminal } from "../faked-terminal.mjs";
@@ -26,16 +26,23 @@ function gatedFolder(skill) {
   return `.agents/skills/${skill}`;
 }
 
+const GATED_COPIES = GATED_SKILLS.map((skill) => `.claude/skills/${skill}`);
+const GATED_FOLDERS = [...GATED_SKILLS.map(gatedFolder), ...GATED_COPIES];
+
 export const BUILT_IN_READ_ONLY = [
   ".agents/core/**",
   ".agents/skills/mca-*/**",
   ".agents/skills/agency-*/**",
+  ".claude/skills/mca-*/**",
+  ".claude/skills/agency-*/**",
+  ".claude/.mca-copying",
+  ".claude/.mca-copying/**",
   ".agents/kit.json",
   ".agents/kit.lock.json",
   ".agents/hooks.json",
   ...GATED_SKILLS.map(consentRel),
   ...GATED_SKILLS.map(gatedFolder),
-  ...GATED_SKILLS.map((skill) => `${gatedFolder(skill)}/**`),
+  ...GATED_FOLDERS.map((folder) => `${folder}/**`),
   ".agents/.backup/**",
   ".agents/.removed/**",
   ".agents/plugins/**",
@@ -64,7 +71,7 @@ const KIT_FOLDERS = new Set([
   ".agents/plugins",
   ".claude",
 ]);
-const MCA_SKILL = /^\.agents\/skills\/(?:mca|agency)-[^/]*$/;
+const MCA_SKILL = /^\.(?:agents|claude)\/skills\/(?:mca|agency)-[^/]*$/;
 const KIT_FOLDER_GLOBS = [
   ...KIT_FOLDERS,
   ".agents/skills/mca-*",
@@ -72,9 +79,7 @@ const KIT_FOLDER_GLOBS = [
   ".claude/skills/mca-*",
   ".claude/skills/agency-*",
 ];
-const LINKED_SKILLS = ["mca-*", "agency-*", ...GATED_SKILLS].map(
-  (skill) => `.claude/skills/${skill}/**`,
-);
+const SKILL_PARENTS = new Set([".agents/skills", ".claude/skills"]);
 const OWN_LIST_MS = 200;
 const ENGINE_FILES = new Set(["engine.json", "workspaces.json"]);
 const KIT_MESSAGE =
@@ -85,10 +90,9 @@ const ENGINE_MESSAGE =
   "Change the overlay or run an upgrade instead of editing the engine copy.";
 
 function inGatedSkill(rel) {
-  return GATED_SKILLS.some((skill) => {
-    const folder = gatedFolder(skill);
-    return rel === folder || rel.startsWith(`${folder}/`);
-  });
+  return GATED_FOLDERS.some(
+    (folder) => rel === folder || rel.startsWith(`${folder}/`),
+  );
 }
 
 function inPlugin(rel) {
@@ -168,22 +172,38 @@ function shownFolder(workspace, abs) {
   return rel ?? abs;
 }
 
+function linkedOrMissing(path) {
+  return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() !== true;
+}
+
 function kitFolderChecker(ctx) {
   const realNearest = createRealResolver();
   const roots = contextRoots(ctx, realNearest);
-  return (target, { ancestors = true } = {}) => {
+  return (target, { ancestors = true, contents = false, over } = {}) => {
     const abs = canonicalPath(target);
     const real = realNearest(abs);
     const rels = relativeToRoots(roots, abs, real).map(foldCase);
-    const exact = rels.some(
-      (rel) => KIT_FOLDERS.has(rel) || MCA_SKILL.test(rel),
-    );
+    if (contents === "skill" && !rels.some((rel) => MCA_SKILL.test(rel))) {
+      return null;
+    }
+    const parent = rels.some((rel) => SKILL_PARENTS.has(rel));
+    const filled = parent && Boolean(contents);
+    if (contents === "only" && !filled) return null;
+    const replaced =
+      parent &&
+      over !== undefined &&
+      (over === "always" || linkedOrMissing(abs));
+    const exact =
+      filled ||
+      replaced ||
+      (over === undefined &&
+        rels.some((rel) => KIT_FOLDERS.has(rel) || MCA_SKILL.test(rel)));
     const above =
       ancestors &&
       roots.some(
         ([root, realRoot]) => isInside(root, abs) || isInside(realRoot, real),
       );
-    if (!exact && !above) return null;
+    if (!exact && (over !== undefined || !above)) return null;
     return `Guard: ${shownFolder(ctx.workspace, abs)} is a kit folder or holds one. Removing, moving or renaming it switches the guard off until the next \`mca init\`.`;
   };
 }
@@ -201,7 +221,7 @@ function listedUnder(roots, globs) {
 
 function patternLists(ctx, roots, realNearest) {
   const engineFiles = [...ENGINE_FILES].map((name) => `.agents/${name}`);
-  const core = [...BUILT_IN_READ_ONLY, ...engineFiles, ...LINKED_SKILLS];
+  const core = [...BUILT_IN_READ_ONLY, ...engineFiles];
   const known = new Set(core);
   const own = listedGlobs(ctx).filter((glob) => !known.has(glob));
   return {
@@ -265,7 +285,7 @@ function patternChecker(ctx) {
 }
 
 function readOnlyChecker(ctx) {
-  const globs = listedGlobs(ctx).map(foldCase);
+  const globs = [...listedGlobs(ctx), ...GATED_COPIES].map(foldCase);
   const realNearest = createRealResolver();
   const roots = contextRoots(ctx, realNearest);
   const engines = ctx.engineDirs.map(realNearest);

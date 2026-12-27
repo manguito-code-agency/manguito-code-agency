@@ -671,9 +671,10 @@ export function createShellChecker(
     return result("ask", found.message);
   }
 
-  function kitFolder(abs) {
+  function kitFolder(abs, options) {
     return (
-      kitFolderReason(abs, { ancestors: false }) ?? wildFolder(abs)?.message
+      kitFolderReason(abs, { ancestors: false, ...options }) ??
+      wildFolder(abs)?.message
     );
   }
 
@@ -836,25 +837,40 @@ export function createShellChecker(
 
   function checkUnnamed(folders, cwd) {
     return strictest(folders, (folder) => {
-      const inside = kitFolder(absolute(cwd, folder));
+      const inside = kitFolder(absolute(cwd, folder), { contents: true });
       return inside ? result("ask", unnamedDrop(folder)) : null;
+    });
+  }
+
+  function checkReplaced(folders, cwd) {
+    return strictest(folders, ({ path, forced }) => {
+      const reason = kitFolderReason(absolute(cwd, path), {
+        over: forced ? "always" : "missing",
+      });
+      return reason ? result("ask", reason) : null;
     });
   }
 
   function checkDrops(drops, cwd) {
     const written = strictest(drops.writes, (path) => writeVerdict(cwd, path));
     if (written?.action === "block") return written;
-    return written ?? checkUnnamed(drops.unnamed, cwd);
+    return (
+      written ??
+      checkUnnamed(drops.unnamed, cwd) ??
+      checkReplaced(drops.over ?? [], cwd)
+    );
   }
 
-  function checkSource(source, cwd) {
-    const base = blocking(kitFolderReason(absolute(cwd, wildcardBase(source))));
+  function checkSource(name, source, cwd) {
+    const folder = wildcardBase(source);
+    const contents = name === "mv" && folder === source;
+    const base = blocking(kitFolderReason(absolute(cwd, folder), { contents }));
     return base ?? wildFolder(absolute(cwd, source)) ?? null;
   }
 
   function checkWrites(name, args, targets, cwd, known) {
     const sources = strictest(kitFolderSources(name, args), (source) =>
-      checkSource(source, cwd),
+      checkSource(name, source, cwd),
     );
     if (sources?.action === "block") return sources;
     const drops = dropTargets(name, args);
@@ -871,7 +887,8 @@ export function createShellChecker(
       checkUnnamed(drops?.unnamed ?? [], cwd) ??
       strictest(drops?.patterns ?? [], (path) =>
         carried(path, wildFile(absolute(cwd, path))),
-      );
+      ) ??
+      checkReplaced(drops?.over ?? [], cwd);
     if (unnamed?.action === "block") return unnamed;
     const lost =
       keywords &&

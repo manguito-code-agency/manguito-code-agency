@@ -38,6 +38,26 @@ function markerSet(lines) {
   return present(legacy) ? legacy : current;
 }
 
+export function withCurrentMarkers(text) {
+  const lines = text.split("\n");
+  let found;
+  try {
+    found = markerSet(lines);
+  } catch {
+    return text;
+  }
+  const { begins, ends } = found;
+  const paired =
+    begins.length === 1 &&
+    ends.length === 1 &&
+    begins[0] < ends[0] &&
+    lines[begins[0]].trimEnd() === legacyBeginMarker;
+  if (!paired) return text;
+  lines[begins[0]] = lines[begins[0]].replace(legacyBeginMarker, beginMarker);
+  lines[ends[0]] = lines[ends[0]].replace(legacyEndMarker, endMarker);
+  return lines.join("\n");
+}
+
 export function applyBlock(existing, block) {
   if (existing === null || existing === "") return `${block}\n`;
   const eol = lineEnding(existing);

@@ -105,6 +105,8 @@ const MOVE_BACK = new Set(["popd", "pop-location"]);
 const PUSHERS = new Set(["pushd", "push-location"]);
 const PLAIN_MOVES = new Set(["cd", "chdir", "sl", "set-location"]);
 const NON_PLAIN_FOLDER = /[()*?[\]{};,|<>&`$@%!#]/;
+const LINK_TYPES = /^(?:-[a-z]+:)?(?:symboliclink|junction|hardlink)$/i;
+const UNNAMED_SOURCE = /(?:^|[/\\])(?:\.{1,2}|[^/\\]*[*?[][^/\\]*)?$/;
 const PATH_PARAMETERS = ["path", "literalpath", "filepath"];
 const DESTINATION_PARAMETERS = ["destination", "destinationpath"];
 const VALUE_PARAMETERS = [
@@ -303,6 +305,27 @@ function emptySpec() {
   return { writes: [], removes: [], into: [], recursive: false };
 }
 
+function newItemPaths({ paths, named }) {
+  if (named === null) return paths;
+  const bases = paths.length === 0 ? [plain("", named)] : paths;
+  return bases.map((base) =>
+    plain(joinPath(base.text, named.text), {
+      dynamic: base.dynamic || named.dynamic,
+    }),
+  );
+}
+
+function newItemSpec(args) {
+  const writes = newItemPaths(readArguments(args, "name"));
+  const linking = args.some((word) => LINK_TYPES.test(word.text));
+  return {
+    ...emptySpec(),
+    writes,
+    over: linking ? writes : [],
+    overWhen: "always",
+  };
+}
+
 function specFor(name, args) {
   if (REMOVERS.has(name)) {
     const { paths } = readArguments(args);
@@ -322,11 +345,15 @@ function specFor(name, args) {
     return {
       ...emptySpec(),
       carried: carriedIn(target, sources),
+      landed,
       writes: [
         ...(destination === null ? paths : [...paths, destination]),
         ...landed,
       ],
       removes: split ? paths.slice(0, -1) : paths,
+      moved: true,
+      over: target === null || target === undefined ? [] : [target],
+      overWhen: "missing",
     };
   }
   if (RENAMERS.has(name)) {
@@ -345,19 +372,12 @@ function specFor(name, args) {
       ...emptySpec(),
       writes: [...sources, ...renamed],
       removes: sources,
+      moved: true,
+      over: renamed,
+      overWhen: "missing",
     };
   }
-  if (NEW_ITEMS.has(name)) {
-    const { paths, named } = readArguments(args, "name");
-    if (named === null) return { ...emptySpec(), writes: paths };
-    const bases = paths.length === 0 ? [plain("", named)] : paths;
-    const writes = bases.map((base) =>
-      plain(joinPath(base.text, named.text), {
-        dynamic: base.dynamic || named.dynamic,
-      }),
-    );
-    return { ...emptySpec(), writes };
-  }
+  if (NEW_ITEMS.has(name)) return newItemSpec(args);
   if (COPIERS.has(name) || EXPANDERS.has(name)) {
     const { paths, destination } = readArguments(args);
     const fallback =
@@ -369,10 +389,15 @@ function specFor(name, args) {
       name === "compress-archive"
         ? []
         : paths.filter((word) => word !== target);
+    const landed = landedIn(target, sources);
     return {
       ...emptySpec(),
-      writes: [...writes, ...landedIn(target, sources)],
+      landed,
+      writes: [...writes, ...landed],
       carried: carriedIn(target, sources),
+      filled: sources.some((word) => UNNAMED_SOURCE.test(word.text))
+        ? writes
+        : [],
     };
   }
   if (name === "dd") return outputsOfDd(args);
@@ -422,6 +447,7 @@ export function createPowerShellChecker(host) {
       found !== null &&
       host.kitFolderReason(host.absolute(cwd, word.folder), {
         ancestors: false,
+        contents: true,
       });
     const unsure =
       found !== null && (kit || !spelledOut(word.text, found.name));
@@ -436,9 +462,9 @@ export function createPowerShellChecker(host) {
     return reason ? result("block", reason) : null;
   }
 
-  function checkRemove(text, cwd, recursive) {
-    const { base, abs } = wildcardAware(text, cwd);
-    const reason = host.kitFolderReason(abs);
+  function checkRemove(text, cwd, recursive, moved = false) {
+    const { base, abs, wild } = wildcardAware(text, cwd);
+    const reason = host.kitFolderReason(abs, { contents: moved && !wild });
     if (reason) return result("block", reason);
     if (recursive && host.removalDenied(base, cwd)) {
       return result(
@@ -452,8 +478,33 @@ export function createPowerShellChecker(host) {
   function checkInto(text, cwd) {
     const { abs } = wildcardAware(text, cwd);
     const reason =
-      readOnlyReason(abs) || host.kitFolderReason(abs, { ancestors: false });
+      readOnlyReason(abs) ||
+      host.kitFolderReason(abs, { ancestors: false, contents: true });
     return reason ? result("block", reason) : null;
+  }
+
+  function checkFilled(text, cwd) {
+    const { abs } = wildcardAware(text, cwd);
+    const reason = host.kitFolderReason(abs, {
+      ancestors: false,
+      contents: "only",
+    });
+    return reason ? result("ask", reason) : null;
+  }
+
+  function checkLanded(text, cwd) {
+    const { abs } = wildcardAware(text, cwd);
+    const reason = host.kitFolderReason(abs, {
+      ancestors: false,
+      contents: "skill",
+    });
+    return reason ? result("ask", reason) : null;
+  }
+
+  function checkOver(text, cwd, over) {
+    const { abs } = wildcardAware(text, cwd);
+    const reason = host.kitFolderReason(abs, { over });
+    return reason ? result("ask", reason) : null;
   }
 
   function checkSpec(spec, state, segment) {
@@ -470,11 +521,24 @@ export function createPowerShellChecker(host) {
       })),
       ...spec.removes.map((word) => ({
         word,
-        run: (cwd) => checkRemove(resolvable(word), cwd, spec.recursive),
+        run: (cwd) =>
+          checkRemove(resolvable(word), cwd, spec.recursive, spec.moved),
       })),
       ...spec.into.map((word) => ({
         word,
         run: (cwd) => checkInto(resolvable(word), cwd),
+      })),
+      ...(spec.filled ?? []).map((word) => ({
+        word,
+        run: (cwd) => checkFilled(resolvable(word), cwd),
+      })),
+      ...(spec.landed ?? []).map((word) => ({
+        word,
+        run: (cwd) => checkLanded(resolvable(word), cwd),
+      })),
+      ...(spec.over ?? []).map((word) => ({
+        word,
+        run: (cwd) => checkOver(resolvable(word), cwd, spec.overWhen),
       })),
     ];
     const due = needsHelp

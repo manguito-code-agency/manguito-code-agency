@@ -1,10 +1,4 @@
-import {
-  existsSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-} from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { moveAside } from "./backup.mjs";
 import { pruneEmpty } from "./apply.mjs";
@@ -20,7 +14,9 @@ import {
 import { entryDigest } from "../../payload/core/lib/digest.mjs";
 import { isUnprintable } from "../../payload/core/lib/printable.mjs";
 import { listTree } from "./links.mjs";
-import { NAME_RE, claudeLink, skillRoot } from "./lock-guard.mjs";
+import { NAME_RE, skillRoot } from "./lock-guard.mjs";
+import { mirrorEdits, removeMirror, syncMirror } from "./skill-mirror.mjs";
+import { isProgramPath, remainingScripts } from "./skill-gate.mjs";
 import { hashInput, isSealed } from "./surface.mjs";
 import {
   consentState,
@@ -31,13 +27,7 @@ import {
   stripFrontmatterKeys,
 } from "./program-frontmatter.mjs";
 import { plainSteps } from "./steps.mjs";
-import {
-  KIT_REL,
-  byName,
-  effectiveKit,
-  readKitConfig,
-  sha256,
-} from "./manifest.mjs";
+import { KIT_REL, byName, readKitConfig, sha256 } from "./manifest.mjs";
 
 export {
   createGitFetcher,
@@ -123,9 +113,6 @@ function validateProgram(entry) {
   if (!ok) throw invalid(`Invalid program paths for ${entry.name}`);
   return program;
 }
-
-const isProgramPath = (rel, program) =>
-  program.some((prefix) => rel.startsWith(prefix));
 
 export function programIsAllowed(workspace, skill, engineDir) {
   return (
@@ -363,21 +350,6 @@ function assertFileShape(files) {
   }
 }
 
-function isLink(abs) {
-  try {
-    return lstatSync(abs).isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-
-const CLAUDE_LINK_UNAVAILABLE =
-  "Windows: no link permission, so Claude Code does not see this skill; Antigravity does";
-
-export function claudeLinkable(platform = process.platform) {
-  return platform !== "win32";
-}
-
 function ownedFiles(root) {
   const found = [];
   const pending = [""];
@@ -409,15 +381,6 @@ function matchesFetched(root, files) {
 
 function takenMessage(name) {
   return `a skill with this name already exists and the kit did not install it; move it aside, or run mca skills remove ${name} to keep yours`;
-}
-
-function isOwnClaudeLink(ws, link, dest) {
-  const found = lstatSync(join(ws, link), { throwIfNoEntry: false });
-  return (
-    found !== undefined &&
-    found.isSymbolicLink() &&
-    readlinkSync(join(ws, link)) === `../../${dest}`
-  );
 }
 
 function withheldNotice(session, name) {
@@ -499,22 +462,6 @@ export function installFetched(session, entry, allFiles) {
   const hashes = Object.fromEntries(
     files.map((file) => [`${dest}/${file.path}`, sha256(file.content)]),
   );
-  const kit = effectiveKit(ws, session.payloadRoot);
-  const claudeOn = kit.harnesses?.claude?.enabled === true;
-  if (claudeOn && !claudeLinkable()) {
-    report.skip(claudeLink(entry.name), CLAUDE_LINK_UNAVAILABLE);
-  }
-  if (claudeOn && claudeLinkable()) {
-    const link = claudeLink(entry.name);
-    if (isOwnClaudeLink(ws, link, dest)) {
-      recorded.push(link);
-    } else if (existsSync(join(ws, link)) || isLink(join(ws, link))) {
-      report.skip(link, "exists and is not a kit link; left alone");
-    } else {
-      confinement.symlink(`../../${dest}`, link);
-      recorded.push(link);
-    }
-  }
   const programMark = {};
   if (program.length > 0) {
     programMark.program = withhold ? "withheld" : "installed";
@@ -528,6 +475,7 @@ export function installFetched(session, entry, allFiles) {
     hashes,
     ...programMark,
   });
+  syncMirror(session, manifest.thirdPartyGet(entry.name));
   if (withhold) report.notice(withheldNotice(session, entry.name));
   report.change(
     owned ? "update" : "install",
@@ -568,7 +516,9 @@ export function removeInstalled(
 ) {
   const { ws, locked, manifest, report } = session;
   const dest = skillRoot(owned.name);
-  const edited = force ? [] : locallyEdited(session, owned);
+  const edited = force
+    ? []
+    : [...locallyEdited(session, owned), ...mirrorEdits(session, owned)];
   if (edited.length > 0) {
     report.skip(
       dest,
@@ -577,14 +527,12 @@ export function removeInstalled(
     );
     return false;
   }
-  const link = claudeLink(owned.name);
-  if (owned.files.includes(link) && isLink(join(ws, link))) {
-    locked.remove(link);
-  }
+  removeMirror(session, owned);
   if (force) {
     for (const rel of owned.files) {
       const present = lstatSync(join(ws, rel), { throwIfNoEntry: false });
-      if (rel !== link && present !== undefined) moveAside(session, rel);
+      const inside = rel.startsWith(`${dest}/`);
+      if (inside && present !== undefined) moveAside(session, rel);
     }
   } else if (existsSync(join(ws, dest))) {
     locked.remove(dest);
@@ -841,7 +789,19 @@ export async function updateSkills(
       if (applied) result.updated += 1;
     } catch (error) {
       if (!(error instanceof InstallerError)) throw error;
-      const line = `${item.name}: ${error.message} [${error.code}]`;
+      const left =
+        error.code === "LINK_IN_PATH"
+          ? remainingScripts({
+              workspace: session.ws,
+              payloadRoot: session.payloadRoot,
+              name: item.name,
+              engineDir: session.engineDir,
+            })
+          : [];
+      const line = [
+        `${item.name}: ${error.message} [${error.code}]`,
+        ...left,
+      ].join("; ");
       const network = NETWORK_CODES.has(error.code);
       if (!checked && network) unchecked += 1;
       if (network) result.unreached.push(line);
@@ -934,6 +894,10 @@ function withholdProgram(session, owned, program, keys) {
     hashes,
     program: "withheld",
   });
+  syncMirror(session, manifest.thirdPartyGet(owned.name), {
+    previous: owned,
+    enforce: true,
+  });
   report.change("update", skillRoot(owned.name), "program removed");
 }
 
@@ -978,6 +942,10 @@ async function installProgram(session, { owned, base, program, fetcher }) {
     hashes,
     program: complete ? "installed" : "withheld",
   });
+  syncMirror(session, manifest.thirdPartyGet(owned.name), {
+    previous: owned,
+    enforce: true,
+  });
   report.change("update", dest, "program installed");
 }
 
@@ -1008,13 +976,34 @@ function enforceWithheld(session, item, base) {
     });
     if (present !== undefined) moveAside(session, rel);
   }
-  const hashes = { ...item.hashes };
+  const dropped = new Set(
+    item.files.filter(
+      (file) =>
+        file.startsWith(`${root}/`) &&
+        isProgramPath(file.slice(root.length + 1), base.program),
+    ),
+  );
+  const hashes = Object.fromEntries(
+    Object.entries(item.hashes ?? {}).filter(([path]) => !dropped.has(path)),
+  );
   withholdSkillFile(session, item, base.programFrontmatter ?? [], hashes);
   const rel = skillFileRel(item);
-  if (item.program === "withheld" && hashes[rel] === item.hashes?.[rel]) {
-    return;
+  const unchanged =
+    item.program === "withheld" &&
+    dropped.size === 0 &&
+    hashes[rel] === item.hashes?.[rel];
+  if (!unchanged) {
+    session.manifest.thirdPartyUpsert({
+      ...item,
+      files: item.files.filter((file) => !dropped.has(file)),
+      hashes,
+      program: "withheld",
+    });
   }
-  session.manifest.thirdPartyUpsert({ ...item, hashes, program: "withheld" });
+  syncMirror(session, session.manifest.thirdPartyGet(item.name), {
+    previous: item,
+    enforce: true,
+  });
 }
 
 export async function reconcilePrograms(session, { names, catalog, fetcher }) {

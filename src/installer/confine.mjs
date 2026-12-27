@@ -250,7 +250,12 @@ export function createConfinement({ workspace, engine, childRepos }) {
       },
       remove(target) {
         const real = check(target, { leaf: "self" });
-        rmSync(real, { recursive: true, force: true });
+        rmSync(real, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 100,
+        });
         return real;
       },
     };

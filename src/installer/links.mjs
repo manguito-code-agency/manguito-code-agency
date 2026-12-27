@@ -139,19 +139,36 @@ export function listSkillNames(payloadRoot) {
   }
 }
 
+export function skillFolders(kit, recorded) {
+  const claude =
+    kit.harnesses?.claude?.enabled === true ||
+    recorded.some((path) => path.startsWith(".claude/skills/"));
+  return claude ? [".agents/skills", ".claude/skills"] : [".agents/skills"];
+}
+
+export function copyModes({ kit, copy, platform = process.platform }) {
+  const all =
+    copy === true || kit.links?.mode === "copy" || platform === "win32";
+  const copyFor = kit.links?.copyFor ?? [];
+  return {
+    agents: all || copyFor.includes("antigravity"),
+    claude: all || copyFor.includes("claude"),
+  };
+}
+
 export function linkSpecs({
   workspace,
   engineRoot,
   skillNames,
   kit,
   copy,
-  platform = process.platform,
+  platform,
 }) {
-  const globalCopy =
-    copy === true || kit.links?.mode === "copy" || platform === "win32";
-  const copyFor = kit.links?.copyFor ?? [];
-  const agentsCopy = globalCopy || copyFor.includes("antigravity");
-  const claudeCopy = globalCopy || copyFor.includes("claude");
+  const { agents: agentsCopy, claude: claudeCopy } = copyModes({
+    kit,
+    copy,
+    platform,
+  });
   const payload = join(engineRoot, "current", "payload");
   const specs = [
     {

@@ -69,6 +69,9 @@ function moving(paths) {
   return {
     ...deleting([...paths, ...landedIn(paths)]),
     removes: words(paths.slice(0, -1)),
+    moved: true,
+    over: words(paths.slice(1).slice(-1)),
+    overWhen: "missing",
   };
 }
 
@@ -78,6 +81,7 @@ function renaming(paths) {
   return {
     writes: words([source, ...target]),
     removes: words([source]),
+    moved: true,
     recursive: false,
   };
 }

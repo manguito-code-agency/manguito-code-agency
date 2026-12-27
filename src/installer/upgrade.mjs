@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { homedir as osHomedir } from "node:os";
 import { InstallerError, isInside } from "./confine.mjs";
 import {
@@ -22,10 +23,13 @@ import { isSealed } from "./surface.mjs";
 import { plainSteps } from "./steps.mjs";
 import { whatsNewLines } from "./whats-new.mjs";
 import { canonicalPath } from "../../payload/core/lib/canonical-path.mjs";
+import { remainingScripts } from "./skill-gate.mjs";
+import { GATED_SKILLS } from "../../payload/core/lib/state/program-consent.mjs";
 
 const ITEMS_FIRST_VERSION = [0, 2, 3];
 const RULE_FIRST_VERSIONS = { WebFetch: [0, 3, 0] };
 const PLUGINS_FIRST_VERSION = [0, 3, 0];
+const SKILL_COPIES_FIRST_VERSION = [0, 3, 3];
 
 function toNumber(part) {
   const number = Number(part);
@@ -146,6 +150,13 @@ function unreadableKit(path) {
   }
 }
 
+function scriptsLeft(path, engineDir) {
+  const payloadRoot = join(engineDir, "current", "payload");
+  return GATED_SKILLS.flatMap((name) =>
+    remainingScripts({ workspace: path, payloadRoot, name, engineDir }),
+  );
+}
+
 function syncWorkspace({
   path,
   engineDir,
@@ -154,6 +165,7 @@ function syncWorkspace({
   vouched,
   noteDefaults,
   releaseItems = false,
+  releaseMirrors = false,
   retired = null,
   carried = [],
   claudeVersion = null,
@@ -186,6 +198,7 @@ function syncWorkspace({
       vouched,
       options: {
         releaseItems,
+        releaseMirrors,
         releasePlugins: retired?.plugins,
         claudeVersion,
         force,
@@ -204,10 +217,15 @@ function syncWorkspace({
     writeLock(session);
     return { path, status: "synced", report: session.report };
   } catch (error) {
+    const coded = error.code
+      ? `${error.message} [${error.code}]`
+      : error.message;
+    const remaining =
+      error.code === "LINK_IN_PATH" ? scriptsLeft(path, engineDir) : [];
     return {
       path,
       status: "error",
-      reason: error.code ? `${error.message} [${error.code}]` : error.message,
+      reason: [coded, ...remaining].join("; "),
       notices: session?.report.notices ?? carried,
     };
   }
@@ -338,6 +356,8 @@ export async function runUpgrade({
         force,
         env,
         releaseItems: rollback && releasesKitItems(result.to),
+        releaseMirrors:
+          rollback && isBefore(result.to, SKILL_COPIES_FIRST_VERSION),
         retired: rollback ? retiredBy(result.to) : null,
         carried: early.get(path)?.notices,
       }),

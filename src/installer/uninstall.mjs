@@ -9,6 +9,7 @@ import {
   writeLock,
 } from "./apply.mjs";
 import { moveAside } from "./backup.mjs";
+import { clearStaging } from "./skill-mirror.mjs";
 import { InstallerError, isInside } from "./confine.mjs";
 import {
   listWorkspaces,
@@ -395,6 +396,7 @@ export function uninstallWorkspace(session, { force = false, purge = false }) {
     pruneEmpty(session, `.agents/skills/${owned.name}/x`);
     pruneEmpty(session, `.claude/skills/${owned.name}`);
   }
+  clearStaging(session);
   const clean = kept.length === 0;
   if (existsSync(join(ws, ".agents", ".upgrade"))) {
     confinement.remove(".agents/.upgrade");

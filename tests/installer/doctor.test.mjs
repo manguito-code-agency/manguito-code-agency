@@ -20,7 +20,7 @@ import {
 } from "../helpers/mca-fixture.mjs";
 import { installImpeccable } from "../helpers/impeccable-program.mjs";
 import { unanswer, writePnpmRepo } from "../helpers/allow-rules.mjs";
-import { posixOnly, escapeRegExp } from "../helpers/platform.mjs";
+import { escapeRegExp, onWindows, posixOnly } from "../helpers/platform.mjs";
 
 let world;
 
@@ -509,7 +509,9 @@ const programCases = [
       recordAnswer(world, "refused");
     },
     "WARN",
-    /installed but consent is not allowed; run mca update to remove it/,
+    onWindows
+      ? /holds scripts\/ while consent is not allowed.*; run mca update/
+      : /installed but consent is not allowed; run mca update to remove it/,
   ],
   [
     "warns when consent is allowed and the program is missing",

@@ -57,10 +57,27 @@ function pruneUp({ workspaceRoot }, from) {
   }
 }
 
-export function moveAside(session, rel, name = rel) {
+function neutralName(rel) {
+  return rel.replace(/^\.claude\/skills(?=\/|$)/, "claude-skills");
+}
+
+function freeDest(confinement, dest) {
+  for (let count = 1; ; count += 1) {
+    const candidate = count === 1 ? dest : `${dest}.${count}`;
+    const abs = confinement.check(candidate, { leaf: "self" });
+    if (lstatSync(abs, { throwIfNoEntry: false }) === undefined) {
+      return candidate;
+    }
+  }
+}
+
+export function moveAside(session, rel, name = neutralName(rel)) {
   const { confinement, now = Date.now } = session;
   session.removedStamp ??= backupStamp(new Date(now()));
-  const dest = `${REMOVED_ROOT}/${session.removedStamp}/${name}`;
+  const dest = freeDest(
+    confinement,
+    `${REMOVED_ROOT}/${session.removedStamp}/${name}`,
+  );
   const target = confinement.check(dest);
   mkdirSync(dirname(target), { recursive: true });
   const source = confinement.check(rel, { leaf: "self" });

@@ -57,6 +57,19 @@ const RELEASES = [
     ],
     offers: [],
   },
+  {
+    version: "0.3.3",
+    lines: [
+      "Claude Code now sees third-party skills on Windows and in copy mode, as copies in .claude/skills; mca update and mca upgrade add the missing ones from the files you already have",
+      "an interrupted copy is finished on the next run, and a helper script or hook you refused never stays in a copy the kit made",
+      "mca doctor checks Claude's side of each skill too, and names the command that clears what it finds",
+      "old agency: marker lines in an AGENTS.md or CLAUDE.md block you edited are renamed and your text stays; mca doctor shows where your own hooks and rules still use the old command",
+      "behaviour change: mca init, upgrade and update stop when .agents/skills or .claude/skills is itself a link; replace it with a real folder",
+      "the guard protects .claude/skills like .agents/skills, and the kit's own skill copies there are read-only to agents; a few more commands ask or are blocked (SECURITY.md)",
+      "links.copyFor with claude in kit.json no longer stops mca init",
+    ],
+    offers: [],
+  },
 ];
 
 function coreParts(version) {

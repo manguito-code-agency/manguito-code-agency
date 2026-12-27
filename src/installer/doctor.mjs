@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertEnginePermissions } from "./confine.mjs";
+import { plainProblem } from "../../payload/core/lib/safe-path.mjs";
 import { detectHarnesses, findGitRoot } from "./detect.mjs";
 import {
   currentVersion,
@@ -16,9 +17,14 @@ import { engineLocationWarnings } from "./engine-location.mjs";
 import {
   CORE_REL,
   copyIsClean,
+  skillFolders,
   listSkillNames,
+  listTree,
   matchesPayload,
 } from "./links.mjs";
+import { exposedCopy, gateOf, isBarred, linkedParent } from "./skill-gate.mjs";
+import { copiedExpectation } from "./skill-mirror.mjs";
+import { GATED_SKILLS } from "../../payload/core/lib/state/program-consent.mjs";
 import { readLockKey } from "../../payload/core/lib/lock-verify.mjs";
 import {
   LOCK_REL,
@@ -27,6 +33,7 @@ import {
   emptyLock,
   permissionsSetting,
   readLock,
+  sha256,
 } from "./manifest.mjs";
 import {
   detectStacks,
@@ -36,7 +43,7 @@ import {
 } from "./skills.mjs";
 import { permissionsHealth } from "./permissions.mjs";
 import { statusLineHealth } from "./statusline.mjs";
-import { skillRoot } from "./lock-guard.mjs";
+import { claudeLink, skillRoot } from "./lock-guard.mjs";
 import {
   frontmatterProblem,
   stripFrontmatterKeys,
@@ -144,6 +151,14 @@ function checkLock(add, ws, dir) {
   }
 }
 
+function trustedLockOrEmpty(ws, dir) {
+  try {
+    return readLock(ws, { key: dir === null ? null : readLockKey(dir) });
+  } catch {
+    return emptyLock();
+  }
+}
+
 function checkInputs(add, ws, lock) {
   try {
     const { inputs, unsealed } = unsealedInputs(ws, lock.inputs ?? {});
@@ -165,6 +180,18 @@ function checkInputs(add, ws, lock) {
   } catch (error) {
     if (!error.code) throw error;
     add("inputs-sealed", "fail", `${error.message} [${error.code}]`);
+  }
+}
+
+function checkSkillFolders(add, ws, kit, lock) {
+  const paths = [
+    ...lock.entries.map((entry) => entry.path),
+    ...lock.thirdParty.flatMap((owned) => owned.files),
+  ];
+  for (const rel of skillFolders(kit, paths)) {
+    const problem = plainProblem(ws, rel, { kind: "folder" });
+    if (problem === null) continue;
+    add("skill-folders", "fail", `${problem.message} [${problem.code}]`);
   }
 }
 
@@ -276,7 +303,7 @@ function skillFileState(ws, name, base) {
   }
 }
 
-function checkSkillPrograms(add, { ws, root, lock, engineDir }) {
+function checkSkillPrograms(add, { ws, root, lock, engineDir, exposed }) {
   let catalog;
   try {
     catalog = loadCatalog(root, effectiveKit(ws, root));
@@ -326,13 +353,143 @@ function checkSkillPrograms(add, { ws, root, lock, engineDir }) {
         "ok",
         `${owned.name}: consent is allowed and its program is installed`,
       );
-    } else {
+    } else if (!exposed.has(owned.name)) {
       add(
         id,
         "ok",
         `${owned.name}: consent is not allowed and its program is withheld`,
       );
     }
+  }
+}
+
+function engineOrNull({ engineHome, homedir }) {
+  try {
+    return requireEngine({ engineHome, homedir });
+  } catch {
+    return null;
+  }
+}
+
+function exposureFix(ws, { name, link, found }, lock) {
+  const parent = linkedParent(ws, link);
+  if (parent !== undefined) {
+    return `${parent} is a link the kit will not write through: delete ${found} in ${link} yourself, or replace the link with a real folder and run mca update`;
+  }
+  const owned = lock.thirdParty.find((item) => item.name === name);
+  if (owned?.files.includes(link)) return "run mca update";
+  return `run mca update, and if this stays, delete or move ${link} yourself`;
+}
+
+function checkExposedCopies(add, { ws, packageRoot, lock, engineDir }) {
+  const exposed = new Set();
+  const payloadRoot = join(packageRoot, "payload");
+  for (const name of GATED_SKILLS) {
+    const copy = exposedCopy({ workspace: ws, payloadRoot, name, engineDir });
+    if (copy === null) continue;
+    exposed.add(name);
+    add(
+      `${name}-program`,
+      "warn",
+      `${name}: ${copy.link} holds ${copy.found} while consent is not allowed, so Claude Code can run it; ${exposureFix(ws, { name, ...copy }, lock)}`,
+    );
+  }
+  return exposed;
+}
+
+function isRecordedFile(abs, digest) {
+  return (
+    lstatSync(abs, { throwIfNoEntry: false })?.isFile() === true &&
+    sha256(readFileSync(abs)) === digest
+  );
+}
+
+function agentsDrift(ws, owned) {
+  return Object.entries(owned.hashes ?? {})
+    .filter(([path, digest]) => !isRecordedFile(join(ws, path), digest))
+    .map(([path]) => path);
+}
+
+function reinstall(name) {
+  return `run mca skills add ${name} --force (needs network; your version moves to .agents/.removed)`;
+}
+
+function copyDiff(abs, expected) {
+  const found = new Map(listTree(abs).map((file) => [file.rel, file]));
+  const missing = [...expected.keys()].filter((rel) => !found.has(rel));
+  const changed = [...expected].filter(([rel, digest]) => {
+    const file = found.get(rel);
+    if (file === undefined) return false;
+    return file.link !== undefined || !isRecordedFile(file.abs, digest);
+  });
+  const added = [...found.keys()].filter((rel) => !expected.has(rel));
+  const edited = [...changed.map(([rel]) => rel), ...added];
+  return { missing, edited };
+}
+
+function described({ missing, edited }) {
+  const parts = [
+    ["missing", missing],
+    ["changed or added", edited],
+  ];
+  return parts
+    .filter(([, files]) => files.length > 0)
+    .map(([label, files]) => `${label}: ${files.slice(0, 3).join(", ")}`)
+    .join("; ");
+}
+
+function claudeSideFix(ws, owned, { engineDir, edited = false }) {
+  const link = claudeLink(owned.name);
+  const present = lstatSync(join(ws, link), { throwIfNoEntry: false });
+  const foreign = present !== undefined && !owned.files.includes(link);
+  const [drifted] = agentsDrift(ws, owned);
+  const aside = foreign ? `move ${link} aside, then ` : "";
+  if (drifted !== undefined) {
+    return `${drifted} differs from the install record; ${aside}${reinstall(owned.name)}`;
+  }
+  if (foreign) return `${aside}run mca upgrade`;
+  if (
+    owned.program === "installed" &&
+    !programIsAllowed(ws, owned.name, engineDir)
+  ) {
+    return "run mca update";
+  }
+  return edited
+    ? "run mca upgrade --force (your copy moves to .agents/.removed)"
+    : "run mca upgrade";
+}
+
+function checkClaudeSide(add, { ws, root, lock, engineDir, exposed }) {
+  const enabled = effectiveKit(ws, root).harnesses?.claude?.enabled === true;
+  for (const owned of lock.thirdParty) {
+    if (exposed.has(owned.name)) continue;
+    const link = claudeLink(owned.name);
+    const abs = join(ws, link);
+    const stat = lstatSync(abs, { throwIfNoEntry: false });
+    const copied = stat?.isDirectory() === true;
+    if (!enabled && !(copied && owned.files.includes(link))) continue;
+    if (!existsSync(join(ws, skillRoot(owned.name), "SKILL.md"))) continue;
+    const warn = (message) =>
+      add("third-party", "warn", `${owned.name}: ${message}`);
+    const gate = isBarred(ws, owned.name, engineDir)
+      ? gateOf(root, owned.name)
+      : null;
+    const diff = copied
+      ? copyDiff(abs, copiedExpectation(owned, gate))
+      : { missing: [], edited: [] };
+    const edited = copied
+      ? diff.edited.length > 0
+      : stat !== undefined && !stat.isSymbolicLink();
+    if (enabled && !existsSync(join(abs, "SKILL.md"))) {
+      warn(
+        `Claude Code does not see it (${link} has no SKILL.md); ${claudeSideFix(ws, owned, { engineDir, edited })}`,
+      );
+      continue;
+    }
+    if (diff.missing.length + diff.edited.length === 0) continue;
+    warn(
+      `${link} differs from the install record (${described(diff)}); ${claudeSideFix(ws, owned, { engineDir, edited })}`,
+    );
   }
 }
 
@@ -364,6 +521,13 @@ export async function runDoctor({
       `${problem.message} [${problem.code}]`,
     );
   }
+  const known = engineOrNull({ engineHome, homedir });
+  const exposed = checkExposedCopies(add, {
+    ws,
+    packageRoot,
+    lock: trustedLockOrEmpty(ws, known),
+    engineDir: known,
+  });
   if (hasFailure(checks)) return { ok: false, checks };
   const engine = checkEngine(add, { engineHome, homedir, packageRoot });
   const lock = checkLock(add, ws, engine ? engine.dir : null);
@@ -421,11 +585,23 @@ export async function runDoctor({
       add(
         "third-party",
         "warn",
-        `${owned.name} is recorded but its files are missing`,
+        `${owned.name} is recorded but its files are missing; ${reinstall(owned.name)}`,
       );
   }
+  if (root) {
+    checkSkillFolders(add, ws, effectiveKit(ws, root), lock);
+    checkClaudeSide(add, { ws, root, lock, engineDir: engine.dir, exposed });
+  }
   if (root) checkSkillOffers(add, { ws, root, lock });
-  if (root) checkSkillPrograms(add, { ws, root, lock, engineDir: engine.dir });
+  if (root) {
+    checkSkillPrograms(add, {
+      ws,
+      root,
+      lock,
+      engineDir: engine.dir,
+      exposed,
+    });
+  }
   if (root) {
     for (const item of permissionsHealth({
       ws,
