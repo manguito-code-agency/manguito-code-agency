@@ -92,7 +92,7 @@
       "program": ["scripts/"],
       "programFrontmatter": ["hooks"],
       "supersedes": ["design-taste-frontend-v1"],
-      "limits": { "maxFiles": 2000, "maxBytes": 50331648 },
+      "limits": { "maxFiles": 6000, "maxBytes": 201326592 },
       "autoInstall": true,
       "default": false
     },

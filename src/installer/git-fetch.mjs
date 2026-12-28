@@ -16,8 +16,8 @@ import { byName } from "../../payload/core/lib/digest.mjs";
 const REPO_PART_RE = /^[A-Za-z0-9_.-]+$/;
 export const PATH_PART_RE = /^[A-Za-z0-9_.-]+$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
-const HARD_MAX_FILES = 4000;
-const HARD_MAX_BYTES = 64 * 1024 * 1024;
+const HARD_MAX_FILES = 8000;
+const HARD_MAX_BYTES = 256 * 1024 * 1024;
 const RELEASE_REF_RE =
   /^([0-9a-f]{40})\trefs\/tags\/(v\d+\.\d+\.\d+)(\^\{\})?$/;
 const LISTING_BYTES = 8 * 1024 * 1024;

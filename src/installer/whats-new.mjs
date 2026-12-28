@@ -70,6 +70,13 @@ const RELEASES = [
     ],
     offers: [],
   },
+  {
+    version: "0.3.4",
+    lines: [
+      "design-taste-frontend updates again: its size limit is now 6,000 files and 192 MiB; the newest version takes about 112 MiB per workspace, up from about 35 MiB",
+    ],
+    offers: [],
+  },
 ];
 
 function coreParts(version) {

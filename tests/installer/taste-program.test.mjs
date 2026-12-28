@@ -430,7 +430,7 @@ describe("a retired name the owner pinned in kit.json", () => {
 
 describe("catalog entry", () => {
   test("carries its own size limit, bounded", () => {
-    assert.deepEqual(TASTE.limits, { maxFiles: 2000, maxBytes: 50331648 });
+    assert.deepEqual(TASTE.limits, { maxFiles: 6000, maxBytes: 201326592 });
     assert.deepEqual(TASTE.programFrontmatter, ["hooks"]);
     assert.deepEqual(TASTE.supersedes, [V1]);
   });
@@ -438,8 +438,8 @@ describe("catalog entry", () => {
   for (const [label, limits] of [
     ["zero files", { maxFiles: 0, maxBytes: 1 }],
     ["a string", { maxFiles: "9", maxBytes: 1 }],
-    ["too many files", { maxFiles: 4001, maxBytes: 1 }],
-    ["too many bytes", { maxFiles: 1, maxBytes: 64 * 1024 * 1024 + 1 }],
+    ["too many files", { maxFiles: 8001, maxBytes: 1 }],
+    ["too many bytes", { maxFiles: 1, maxBytes: 256 * 1024 * 1024 + 1 }],
     ["not an object", 5],
   ]) {
     test(`validation rejects limits that are ${label}`, () => {
