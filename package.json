@@ -1,6 +1,6 @@
 {
   "name": "manguito-code-agency",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Provider-neutral agent team kit for coding workspaces",
   "type": "module",
   "license": "MIT",
