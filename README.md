@@ -1,3 +1,8 @@
+<picture>
+  <source media="(max-width: 767px)" srcset="docs/banner-phone.webp">
+  <img src="docs/banner.webp" width="100%" alt="manguito-code-agency. How I work with agents: a plan you approve, the build, then a review.">
+</picture>
+
 <div align="center">
 
 <picture>
