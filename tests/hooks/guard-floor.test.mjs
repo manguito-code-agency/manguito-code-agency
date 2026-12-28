@@ -28,6 +28,7 @@ import {
 } from "../../payload/core/lib/guard-check/world.mjs";
 
 const BASE = "v0.2.1";
+const ACCEPTED_ASK_TO_PASS = "python3 - <<'PY'\n# don't\nprint(1)\nPY";
 const corpus = loadCorpus();
 
 describe("committed corpus", () => {
@@ -167,11 +168,17 @@ describe(
       base.cleanup();
     });
 
-    test("no corpus command is judged weaker than the base", () => {
-      const lines = result.weaker.map(
-        (entry) =>
-          `${entry.harnessPath} ${entry.before}->${entry.after} ${JSON.stringify(entry.command)}`,
-      );
+    test("no corpus command but the accepted one is judged weaker than the base", () => {
+      const accepted = ({ command, before, after }) =>
+        command === ACCEPTED_ASK_TO_PASS &&
+        before === "ask" &&
+        after === "pass";
+      const lines = result.weaker
+        .filter((entry) => !accepted(entry))
+        .map(
+          (entry) =>
+            `${entry.harnessPath} ${entry.before}->${entry.after} ${JSON.stringify(entry.command)}`,
+        );
       assert.deepEqual(lines, []);
     });
 

@@ -45,6 +45,7 @@ import {
   MAX_COMMAND_LENGTH,
   UnreadableBody,
   extractHeredocs,
+  withoutDataBodies,
   PLAIN_VALUES,
 } from "./heredoc.mjs";
 import {
@@ -1244,6 +1245,22 @@ export function createShellChecker(
     if (depth > 0) return checkText(command, startCwd, depth, known, outer);
     const checkVariant = (variant) =>
       checkText(variant, startCwd, depth, known, outer);
+    const before = { segments: limits.segments, tokens: limits.tokens };
+    try {
+      return checkHeredocs(command, checkVariant);
+    } catch (error) {
+      if (!(error instanceof TooComplex)) throw error;
+      const shellOnly = withoutDataBodies(command, tick);
+      if (shellOnly === null) throw error;
+      Object.assign(limits, before, { setAside: true });
+      const own = checkVariant(shellOnly);
+      if (own?.action === "block") return own;
+      const resolved = checkResolved([shellOnly], checkVariant);
+      return resolved?.action === "block" ? resolved : (own ?? resolved);
+    }
+  }
+
+  function checkHeredocs(command, checkVariant) {
     let variants;
     try {
       variants = extractHeredocs(command, tick, {
@@ -1621,24 +1638,29 @@ export function createShellChecker(
       segments: 0,
       tokens: 0,
       substituted: new Map(),
+      setAside: false,
     };
+    const plainBlock = () =>
+      command.length <= MAX_COMMAND_LENGTH
+        ? checkPlainSplit(
+            command,
+            startCwd,
+            dialect,
+            Math.min(started + phases.plain * deadlineMs, cap),
+          )
+        : null;
     try {
       if (dialect === "powershell") {
         if (command.length > MAX_COMMAND_LENGTH) throw new TooComplex();
         return checkPowerShell(command, startCwd);
       }
       if (command.length > MAX_RAW_COMMAND_LENGTH) throw new TooComplex();
-      return check(command, startCwd);
+      const verdict = check(command, startCwd);
+      if (!limits.setAside || verdict?.action === "block") return verdict;
+      return plainBlock() ?? verdict;
     } catch (error) {
-      if (command.length <= MAX_COMMAND_LENGTH) {
-        const plain = checkPlainSplit(
-          command,
-          startCwd,
-          dialect,
-          Math.min(started + phases.plain * deadlineMs, cap),
-        );
-        if (plain !== null) return plain;
-      }
+      const plain = plainBlock();
+      if (plain !== null) return plain;
       if (error instanceof NeedsConfirm) return result("ask", error.message);
       const reason =
         error instanceof TooComplex

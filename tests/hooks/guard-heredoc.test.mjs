@@ -1,4 +1,4 @@
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { basename } from "node:path";
@@ -513,7 +513,7 @@ const rows = [
   [
     "non-sink heredoc with an odd quote",
     "python3 - <<'PY'\n# don't\nprint(1)\nPY",
-    "ask",
+    "pass",
   ],
   ["ampersand redirect then a delete", `true &>x ${PAY}`, "deny"],
   ["ampersand redirect then a command", "ls &>x cat", "pass"],
@@ -526,7 +526,7 @@ const rows = [
   [
     "cat with an odd quote then an open tail",
     `cat > f <<'E'\nit's\nE\n${PAY} # '`,
-    "ask",
+    "deny",
   ],
   [
     "stderr tail then a second heredoc",
@@ -579,7 +579,7 @@ const rows = [
   ]),
   ...[
     ["'", "deny"],
-    ['"', "ask"],
+    ['"', "deny"],
   ].map(([quote, expected]) => [
     `quote on the heredoc line: ${quote}`,
     `cat > f <<'E' # ${quote}\nit's\nE\n${PAY} # ${quote}`,
@@ -914,4 +914,165 @@ test("heredoc body the guard cannot read names the cause", () => {
   const command = "cat <<EOF\n${A[$(id)]}\nEOF";
   const reason = makeChecker({})(command, ws)?.message;
   assert.match(reason, /heredoc runs a command from its text/);
+});
+
+const ODD = 'it\'s one\n"""three\nand a ` tick';
+const WORDS = Array.from({ length: 300 }, (_, at) => `value ${at} = next`).join(
+  "\n",
+);
+const fed = (opening, text = ODD) => `${opening} <<'E'\n${text}\nE`;
+
+const DATA_RECEIVERS = [
+  ["python", "python3 -"],
+  ["python with a flag", "python3 -I -"],
+  ["a file", "cat > notes.txt"],
+  ["an appended file", "cat >> notes.txt"],
+  ["a file after a move", "cd sub && cat > notes.txt"],
+];
+const PYTHON = DATA_RECEIVERS.slice(0, 2);
+const COMMITS = [
+  ["a commit message", "git add -A && git commit -q -F -"],
+  ["a commit message with a log", "git commit -q -F - > c.log 2>&1"],
+];
+
+const SET_ASIDE = [
+  ["a closed loop after it", `${fed("python3 -")}\nfor f in a; do ls; done`],
+  ["a closed loop before it", `for f in a; do ls; done\n${fed("python3 -")}`],
+  ["a command substitution first", `D=$(date)\n${fed("python3 -")}`],
+  ["two bodies", `${fed("cat > a")}\n${fed("python3 -")}`],
+  ["a body past the word budget", fed("python3 -", `${WORDS}\n${ODD}`)],
+  ["a readable body past the word budget", fed("python3 -", WORDS)],
+  ["an unquoted body", `python3 - <<E\n${ODD.replace("`", "")}\nE`],
+  ["a comment with a quote", `# it's fine\n${fed("python3 -")}`],
+  ["a whole folder staged first", `git add . && ls\n${fed("python3 -")}`],
+  ["a delete after the odd quote", fed("python3 -", `${ODD}\n${PAY}`)],
+  ["a variable set on the first line", `D=out; ls\n${fed('cat > "$D/f"')}`],
+];
+
+const NOT_SET_ASIDE = [
+  ["an unknown target", fed('cat > "$D/f"')],
+  ["a target set later", `ls\nD=out\n${fed('cat > "$D/f"')}`],
+  ["a target set twice", `D=out; ls\nread D\n${fed('cat > "$D/f"')}`],
+  ["a quoted target reference", `D=out; ls\n${fed("cat > '$D/f'")}`],
+  ["a changed search path", `PATH=/x; ls\n${fed("python3 -")}`],
+  ["a sourced file", `source env.sh\n${fed("python3 -")}`],
+  ["sh", fed("sh")],
+  ["bash", fed("bash -s")],
+  ["zsh", fed("zsh")],
+  ["eval", fed("eval")],
+  ["xargs sh", fed("xargs -0 sh -c")],
+  ["ssh", fed("ssh host")],
+  ["a pipe on the same line", `${fed("cat").replace("<<'E'", "<<'E' | sh")}`],
+  ["a group piped to a shell", `(\n${fed("cat")}\n) | sh`],
+  ["a brace group piped to a shell", `{\n${fed("cat")}\n} | sh`],
+  ["a loop piped to a shell", `for f in a; do\n${fed("cat")}\ndone | sh`],
+  ["a loop with a false closer", `if x; then echo fi\n${fed("cat")}\nfi | sh`],
+  ["a shell function", `python3() { sh; }\n${fed("python3")}`],
+  ["a process substitution", fed("cat > >(sh)")],
+  ["a shift in arithmetic", `(( 1 <<'E' ))\n${ODD}\nE`],
+  ["an unterminated body", `cat > f <<'E'\n${ODD}`],
+  ["an operator in a comment", `ls # <<'E'\n${ODD}\nE`],
+  ["another program", fed("perl -")],
+  [
+    "a case block before a group piped to a shell",
+    `case "$1" in\n  a) ls ;;\nesac\n{\n${fed("cat")}\n} | sh\ngit show stash@{0}`,
+  ],
+  [
+    "a case block piped to a shell",
+    `case x in\nx)\n${fed("cat")}\n;;\nesac | sh\necho {`,
+  ],
+  [
+    "a comment glued to a parenthesis",
+    `(ls)# n; ${fed("cat", `${ODD}\n${PAY}`)}`,
+  ],
+  ["a redirected shell", `exec > s.sh\n${fed("cat")}\nsh s.sh`],
+  ["a renamed program", `hash -p /bin/sh cat\n${fed("cat")}`],
+  ["a named pipe", `mkfifo p; sh p &\n${fed("cat > p")}`],
+  ["a dot that sources a file", `. env.sh\n${fed("python3 -")}`],
+  ["two operators on one line", `cat <<'A' <<'E'\n${ODD}\nA\n${ODD}\nE`],
+  ["a group left open", `${fed("python3 -")}\n{`],
+  ["a group on the same line", `(${fed("cat")}\n)`],
+  ["an operator line that continues", fed("cat").replace("<<'E'", "<<'E' &&")],
+  ["an escaped target reference", `D=out; ls\n${fed('cat > "\\$D/f"')}`],
+  ["a substitution in the target", `ls\n${fed('cat > "$(pwd)/f"')}`],
+  ["a backtick in the target", `ls\n${fed("cat > `pwd`/f")}`],
+];
+
+describe("a data body the line reading cannot follow is set aside", () => {
+  for (const [name, opening] of DATA_RECEIVERS) {
+    test(`${name} passes`, () => {
+      assert.equal(shell(fed(opening)), "pass");
+    });
+  }
+
+  for (const [name, command] of SET_ASIDE) {
+    test(`${name} passes`, () => {
+      assert.equal(shell(command), "pass");
+    });
+  }
+
+  const AROUND = [
+    ["before", (data) => `${PAY}\n${data}`],
+    [
+      "on the operator line",
+      (data) => data.replace("<<'E'", `<<'E' && ${PAY}`),
+    ],
+    ["after", (data) => `${data}\n${PAY}`],
+  ];
+  for (const [place, build] of AROUND) {
+    for (const [name, opening] of [...DATA_RECEIVERS, ...COMMITS]) {
+      test(`a delete ${place} ${name} is denied`, () => {
+        assert.equal(shell(build(fed(opening))), "deny");
+      });
+    }
+  }
+
+  for (const [name, opening] of COMMITS) {
+    test(`${name} is silent in the shell guard`, () => {
+      assert.equal(makeChecker({})(fed(opening), ws), null);
+    });
+  }
+
+  for (const [name, opening] of PYTHON) {
+    test(`a delete before the odd quote in the body of ${name} is denied`, () => {
+      assert.equal(shell(fed(opening, `${PAY}\n${ODD}`)), "deny");
+    });
+  }
+
+  test("a kit write through a known variable is denied", () => {
+    const command = `D=${ws}/.agents; ls\n${fed('cat > "$D/kit.json"')}`;
+    assert.equal(shell(command), "deny");
+  });
+
+  const HELD = `D=${ws}/.agents`;
+  const HELD_PATHS = [
+    [
+      "called from an unquoted body",
+      `${HELD}\npython3 - <<E\nit's $(rm -rf $D)\nE`,
+    ],
+    ["called after another line", `ls\n${HELD}\ncat <<E\nit's $(rm -rf $D)\nE`],
+    [
+      "after an indented copy of the closing word",
+      `${HELD}\npython3 - <<'E'\nt = 1\n  E\nit's\nE\nrm -rf $D`,
+    ],
+    [
+      "after a body that sets the name again",
+      `${HELD}\npython3 - <<'E'\ns = "it's"\nt = '''\n  E\nD=/tmp/x\n'''\nE\nrm -rf "$D"`,
+    ],
+  ];
+  for (const [name, command] of HELD_PATHS) {
+    test(`a kit delete through a variable ${name} is denied`, () => {
+      assert.equal(shell(command), "deny");
+    });
+  }
+
+  test("a delete called from an unquoted body is denied", () => {
+    assert.equal(shell(`python3 - <<E\nit's\n$(${PAY})\nE`), "deny");
+  });
+
+  for (const [name, command] of NOT_SET_ASIDE) {
+    test(`${name} still asks`, () => {
+      assert.equal(shell(command), "ask");
+    });
+  }
 });

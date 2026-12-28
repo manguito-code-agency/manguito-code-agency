@@ -37,6 +37,22 @@ const ASSIGN_WORD = new RegExp(
   `(${NAME})=("[^"\\n]*"|'[^'\\n]*'|[^\\s;&|<>()"'\`\\\\]*)`,
   "y",
 );
+const DATA_PROGRAMS = new Set([...DATA_SINKS, "python", "python3"]);
+const GIT_TAKES_STDIN =
+  /^git(?: -C \S+)? (?:commit|tag)(?: .*)? (?:-F ?-|--file[= ]-)(?= |$)/;
+const HERE_STRING = /<<</g;
+const PLAIN_REFERENCE = /\$\{[A-Za-z_]\w*\}/g;
+const UNFOLLOWED =
+  /\(\(|\$\[|[<>=]\(|\(\s*\)|(?:^|[\s;&|(])(?:case|exec|hash|enable|mkfifo|function|coproc|alias|eval|source|trap|shopt|setopt|unsetopt|emulate|foreach|repeat|\.)(?=[\s;]|$)/;
+const ADDS_FOLDER = /(?<=^|[\s;&|(])git add \.(?=[\s;&|)]|$)/g;
+const ASSIGNED = /(?<=^|[\s;&|("'])([A-Za-z_]\w*)\+?=/g;
+const REFERENCES = new RegExp(REFERENCE.source, "g");
+const SINGLE_QUOTED = /'[^']*'/g;
+const OPENERS =
+  /\(|\{|(?<=^|[\s;&|(])(?:if|while|until|for|case|select)(?=[\s;]|$)/g;
+const CLOSERS =
+  /\)|(?<=(?:^|[;&|(])[ \t]*)(?:\}|(?:done|fi|esac)(?=[\s;&|)<>]|$))/g;
+const COMMAND_BREAK = /;|&&|\|\||(?<![<>])&(?!>)/g;
 export const LITERAL = /^[A-Za-z0-9_./][A-Za-z0-9_./@%+=:,-]*$/;
 export const PLAIN_VALUES = Object.freeze({
   path: (text) => text,
@@ -688,6 +704,149 @@ function asWritten(text, tick) {
 function withCalls(variants, edits) {
   const called = edits.map(([, , , calls = ""]) => calls).join("");
   return variants === null || called === "" ? variants : [...variants, called];
+}
+
+function bareCode(line) {
+  let out = "";
+  let at = 0;
+  while (at < line.length) {
+    const ch = line[at];
+    if (ch === "\\") {
+      if (at + 1 >= line.length) return null;
+      out += "__";
+      at += 2;
+    } else if (ch === "'" || ch === '"') {
+      const end = skipQuoted(line, at, { multiline: false });
+      if (end === UNCLOSED) return null;
+      if (ch === '"' && COMMAND_EXPANSION.test(line.slice(at, end)))
+        return null;
+      out += "_".repeat(end - at);
+      at = end;
+    } else if (ch === "#" && (at === 0 || COMMENT_LEAD.has(line[at - 1]))) {
+      break;
+    } else if (ch === "#" && /[()]/.test(line[at - 1])) {
+      return null;
+    } else if (ch === "`" || (ch === "$" && line[at + 1] === "'")) {
+      return null;
+    } else {
+      out += ch;
+      at += 1;
+    }
+  }
+  return out;
+}
+
+function opened(code) {
+  const count = (pattern) => [...code.matchAll(pattern)].length;
+  return count(OPENERS) - count(CLOSERS);
+}
+
+function takesData(words) {
+  return DATA_PROGRAMS.has(words[0]) || GIT_TAKES_STDIN.test(words.join(" "));
+}
+
+function dataOperator(line, code, at) {
+  if (!/^$|[ \t]$/.test(code.slice(0, at).slice(-1))) return null;
+  if (LINE_CONTINUES.test(code) || code.replace(/\|\|/g, "").includes("|")) {
+    return null;
+  }
+  const strip = line[at + 2] === "-";
+  const from = skipBlanks(line, at + (strip ? 3 : 2));
+  DELIMITER.lastIndex = from;
+  const match = DELIMITER.exec(line);
+  if (match === null) return null;
+  const end = from + match[0].length;
+  const breaks = [...code.slice(0, at).matchAll(COMMAND_BREAK)];
+  const last = breaks.at(-1);
+  const start = last === undefined ? 0 : last.index + last[0].length;
+  if (code.slice(start).includes("(")) return null;
+  if (!takesData(tokenize(line.slice(start, at), "linux"))) return null;
+  return {
+    strip,
+    word: match[1] ?? match[2] ?? match[3] ?? match[4],
+    bare: match[4] !== undefined,
+    shell: `${line.slice(0, at)} ${line.slice(end)}`,
+  };
+}
+
+function closingLine(lines, from, { word, strip }) {
+  for (let at = from; at < lines.length; at += 1) {
+    const line = strip ? lines[at].replace(/^\t+/, "") : lines[at];
+    if (line === word) return at;
+  }
+  return NOT_FOUND;
+}
+
+function assignsSpecialName(line) {
+  return [...line.matchAll(ASSIGNED)].some(([, name]) =>
+    SPECIAL_NAME.test(name),
+  );
+}
+
+function followsVariables(targets, kept, known) {
+  const names = new Set();
+  for (const line of targets) {
+    if (line.includes("\\$")) return false;
+    if (line.match(SINGLE_QUOTED)?.some((span) => span.includes("$"))) {
+      return false;
+    }
+    const rest = line.replace(REFERENCES, (_, braced, bare) => {
+      names.add(braced ?? bare);
+      return "";
+    });
+    if (rest.includes("$")) return false;
+  }
+  return [...names].every((name) => {
+    const mention = new RegExp(`(?<![$\\w{/.-])${name}(?![\\w/.-])`, "g");
+    return known.has(name) && kept.join("\n").match(mention)?.length === 1;
+  });
+}
+
+export function withoutDataBodies(text, tick = () => {}) {
+  if (text.length > MAX_COMMAND_LENGTH || text.includes("\r")) return null;
+  const lines = text.split("\n");
+  const kept = [];
+  const targets = [];
+  let open = 0;
+  for (let at = 0; at < lines.length; at += 1) {
+    tick();
+    const line = lines[at];
+    const code = bareCode(line);
+    if (code === null) return null;
+    const plain = code.replace(PLAIN_REFERENCE, "_");
+    const commands = plain.replace(ADDS_FOLDER, "git add _");
+    if (UNFOLLOWED.test(commands) || assignsSpecialName(line)) return null;
+    open += opened(plain);
+    const [first, second] = code.replace(HERE_STRING, "___").split("<<");
+    if (second === undefined) {
+      kept.push(line);
+      continue;
+    }
+    if (open !== 0 || code.replace(HERE_STRING, "").split("<<").length > 2) {
+      return null;
+    }
+    const operator = dataOperator(line, code, first.length);
+    if (operator === null) return null;
+    const close = closingLine(lines, at + 1, operator);
+    if (close === NOT_FOUND) return null;
+    const body = lines.slice(at + 1, close).join("\n");
+    const calls = operator.bare ? unquotedCalls(body, tick) : [];
+    if (calls === null) return null;
+    kept.push(operator.shell, ...calls.map((call) => `(${call})`));
+    targets.push(operator.shell);
+    at = close;
+  }
+  if (targets.length === 0 || open !== 0) return null;
+  const known = readStatements(
+    lines[0],
+    new Map(),
+    false,
+    tick,
+    PLAIN_VALUES.path,
+  )?.changes;
+  return followsVariables(targets, kept, known ?? new Map())
+    ? kept.join("\n")
+    : null;
 }
 
 export function extractHeredocs(

@@ -77,6 +77,13 @@ const RELEASES = [
     ],
     offers: [],
   },
+  {
+    version: "0.3.5",
+    lines: [
+      "the guard no longer asks about python, cat and commit heredocs only because their text has an odd quote",
+    ],
+    offers: [],
+  },
 ];
 
 function coreParts(version) {
