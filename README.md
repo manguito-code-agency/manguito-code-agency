@@ -5,11 +5,6 @@
 
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
-  <img src="docs/brand/logo-light.svg" alt="ManguitoDev" width="160">
-</picture>
-
 **An agent team for Claude Code and Antigravity: roles, a plan-first workflow, a shell guard and shared memory for a folder of repos.**
 
 [![Release](https://img.shields.io/github/v/release/manguito-code-agency/manguito-code-agency)](https://github.com/manguito-code-agency/manguito-code-agency/releases)
@@ -108,21 +103,21 @@ You need a folder that holds your repos, for example `shop/` with `shop-api/` an
 
    It lists the read and check commands your agent could run without asking, and you say yes or no. Then it asks about the optional status line. Enter means no.
 
-   <img src=".github/screenshots/init-permissions.png" alt="The installer in a terminal: Manguibot with three green manguitos next to the version, engine, harnesses, roles and models, then the list of 19 permission rules and the question whether to allow them." width="701">
+   <img src=".github/screenshots/init-permissions.png" alt="The installer in a terminal: Manguibot with three green manguitos next to the version, engine, harnesses, roles and models, then the list of 19 permission rules and the question whether to allow them." width="803">
 
 2. **Read the plan, then apply it.** It shows every file it would create, and every third-party skill it picked for your repos with its source and license. Nothing is installed until you answer `y`. Add `--dry-run` to see the plan and stop there.
 
-   <img src=".github/screenshots/init-plan.png" alt="The install plan in a terminal: the workspace with two repos, the files to create or link, 20 third-party skills with source and license, and the question whether to apply the plan." width="701">
+   <img src=".github/screenshots/init-plan.png" alt="The install plan in a terminal: the workspace with two repos, the files to create or link, 20 third-party skills with source and license, and the question whether to apply the plan." width="803">
 
    Two of those skills (`impeccable` and `design-taste-frontend`) come with helper scripts. If one is in your plan, `init` says what the scripts do and asks before it turns them on.
 
 3. **Pick plugins**, or none: `n` clears the list, enter confirms, and it asks once more before it applies. The recommended ones start ticked. See [Plugins](#plugins).
 
-   <img src=".github/screenshots/init-plugins.png" alt="The top of the plugin list in a terminal: blender, code-intel, frame-trace, phone-notify and tracker with checkboxes, license and needs; code-intel and tracker are ticked." width="701">
+   <img src=".github/screenshots/init-plugins.png" alt="The top of the plugin list in a terminal: blender, code-intel, frame-trace, phone-notify and tracker with checkboxes, license and needs; code-intel and tracker are ticked." width="803">
 
 4. **Check the install.** `mca` is not on your PATH: `init` ends by printing the exact command that runs it, `node <engine>/current/bin/mca.mjs <command>`. Run it with `doctor` for one line per health check, or with `status` for the version, engine, harnesses and skills. The npx line above with the command added works too.
 
-   <img src=".github/screenshots/doctor.png" alt="The doctor command in a terminal: 35 checks, all OK, ending with the line Doctor: no failures." width="701">
+   <img src=".github/screenshots/doctor.png" alt="The doctor command in a terminal: 35 checks, all OK, ending with the line Doctor: no failures." width="803">
 
 5. **Open Claude Code or Antigravity from that folder**, not from a repo inside it. Claude Code asks once whether you trust the folder; the permission rules work after you accept.
 
@@ -155,7 +150,7 @@ npx -y github:manguito-code-agency/manguito-code-agency#v0.3.6 update
 
 #### Skill list
 
-<img src=".github/screenshots/update-skills.png" alt="The skill list during an update in a terminal: 13 updates and 5 new skills, all ticked, each with its version change or source and its license." width="701">
+<img src=".github/screenshots/update-skills.png" alt="The skill list during an update in a terminal: 13 updates and 5 new skills, all ticked, each with its version change or source and its license." width="803">
 
 Here a mobile repo was added to the workspace after the install, so the update also offers five skills for it.
 

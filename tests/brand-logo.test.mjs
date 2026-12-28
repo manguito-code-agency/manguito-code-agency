@@ -100,11 +100,13 @@ test("every picture and image path in README and docs resolves", () => {
   assert.deepEqual(missing, []);
 });
 
-test("README embeds every diagram and the logo", () => {
+test("README embeds every diagram and opens with the banner alone", () => {
   const text = readFileSync(join(repoRoot, "README.md"), "utf8");
   for (const name of DIAGRAM_NAMES) {
     assert.ok(text.includes(`docs/diagrams/${name}-light.svg`), name);
     assert.ok(text.includes(`docs/diagrams/${name}-dark.svg`), name);
   }
-  assert.ok(text.includes("docs/brand/logo-light.svg"));
+  assert.ok(text.startsWith("<picture>"));
+  assert.ok(text.includes("docs/banner.webp"));
+  assert.ok(!text.includes("docs/brand/logo-"));
 });
