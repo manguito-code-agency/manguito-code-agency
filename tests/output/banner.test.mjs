@@ -27,8 +27,10 @@ const build = ({ stream = {}, env = {}, platform = "darwin" } = {}) =>
 
 const strip = (line) => line.replace(new RegExp(SGR, "g"), "");
 
+const drawn = (term, data) => renderBanner(term, data).slice(1, -1);
+
 describe("content", () => {
-  const lines = renderBanner(build({ env: { NO_COLOR: "1" } }), info);
+  const lines = drawn(build({ env: { NO_COLOR: "1" } }), info);
   const text = lines.join("\n");
 
   const rows = [
@@ -44,7 +46,7 @@ describe("content", () => {
   }
 
   test("the engine path is left alone outside home", () => {
-    const out = renderBanner(build({ env: { NO_COLOR: "1" } }), {
+    const out = drawn(build({ env: { NO_COLOR: "1" } }), {
       ...info,
       enginePath: "/opt/engine",
     });
@@ -52,7 +54,7 @@ describe("content", () => {
   });
 
   test("printed values lose control characters", () => {
-    const out = renderBanner(build({ env: { NO_COLOR: "1" } }), {
+    const out = drawn(build({ env: { NO_COLOR: "1" } }), {
       ...info,
       version: "1\u001b[2K.0",
     });
@@ -62,7 +64,7 @@ describe("content", () => {
 
 describe("layout", () => {
   test("wide: art on the left, info on the right, centred", () => {
-    const lines = renderBanner(
+    const lines = drawn(
       build({ stream: { columns: 100 }, env: { NO_COLOR: "1" } }),
       info,
     );
@@ -77,7 +79,7 @@ describe("layout", () => {
   });
 
   test("narrow: art first, then the info below", () => {
-    const lines = renderBanner(
+    const lines = drawn(
       build({ stream: { columns: 50 }, env: { NO_COLOR: "1" } }),
       info,
     );
@@ -88,7 +90,7 @@ describe("layout", () => {
 
   test("the switch is at 72 columns", () => {
     const at = (columns) =>
-      renderBanner(build({ stream: { columns }, env: { NO_COLOR: "1" } }), info)
+      drawn(build({ stream: { columns }, env: { NO_COLOR: "1" } }), info)
         .length;
     assert.equal(at(72), LOGO_UNICODE.length);
     assert.ok(at(71) > LOGO_UNICODE.length);
@@ -97,7 +99,7 @@ describe("layout", () => {
 
 describe("glyph set", () => {
   test("legacy Windows gets the ASCII art and a slash separator", () => {
-    const lines = renderBanner(
+    const lines = drawn(
       build({ platform: "win32", env: { NO_COLOR: "1" } }),
       info,
     );
@@ -110,7 +112,7 @@ describe("glyph set", () => {
   });
 
   test("Unicode terminals use the separator dot", () => {
-    const text = renderBanner(build({ env: { NO_COLOR: "1" } }), info).join("");
+    const text = drawn(build({ env: { NO_COLOR: "1" } }), info).join("");
     assert.ok(text.includes("·"));
   });
 });
@@ -123,20 +125,20 @@ describe("colour", () => {
   ];
   for (const [depth, pattern] of cases) {
     test(`depth ${depth}`, () => {
-      const text = renderBanner(build({ stream: { depth } }), info).join("\n");
+      const text = drawn(build({ stream: { depth } }), info).join("\n");
       assert.match(text, pattern);
     });
   }
 
   test("art keeps its shape once the codes are removed", () => {
-    const lines = renderBanner(build({ stream: { columns: 100 } }), info);
+    const lines = drawn(build({ stream: { columns: 100 } }), info);
     lines.forEach((line, i) =>
       assert.ok(strip(line).startsWith(LOGO_UNICODE[i]), `row ${i}`),
     );
   });
 
   test("every cell carries its own exact colour at 24-bit depth", () => {
-    const lines = renderBanner(build({ stream: { depth: 24 } }), info);
+    const lines = drawn(build({ stream: { depth: 24 } }), info);
     LOGO_UNICODE.forEach((row, r) => {
       const want = [...row]
         .map((cell, c) => {
@@ -150,7 +152,7 @@ describe("colour", () => {
   });
 
   test("only painted cells carry a code", () => {
-    const lines = renderBanner(build(), info);
+    const lines = drawn(build(), info);
     const painted = lines.slice(0, LOGO_UNICODE.length);
     painted.forEach((line, i) => {
       const spaces = LOGO_UNICODE[i].match(/^ */)[0].length;
@@ -164,8 +166,19 @@ describe("colour", () => {
   ];
   for (const [stream, env] of plain) {
     test(`no SGR at ${JSON.stringify(stream)} ${JSON.stringify(env)}`, () => {
-      const text = renderBanner(build({ stream, env }), info).join("\n");
+      const text = drawn(build({ stream, env }), info).join("\n");
       assert.ok(!text.includes("\u001b"));
+    });
+  }
+});
+
+describe("margin", () => {
+  for (const columns of [50, 100]) {
+    test(`one empty line above and one below at ${columns} columns`, () => {
+      const lines = renderBanner(build({ stream: { columns } }), info);
+      assert.deepEqual([lines[0], lines.at(-1)], ["", ""]);
+      assert.notEqual(strip(lines[1]).trim(), "");
+      assert.notEqual(strip(lines.at(-2)).trim(), "");
     });
   }
 });

@@ -39,13 +39,16 @@ export function renderBanner(term, info) {
     term.color ? paintRow(term, row, LOGO_COLORS[i]) : row,
   );
   const lines = infoLines(term, info);
-  if (term.columns < WIDE_FROM) return [...painted, ...lines];
+  if (term.columns < WIDE_FROM) {
+    return ["", ...painted, ...lines, ""];
+  }
   const offset = Math.max(0, Math.floor((art.length - lines.length) / 2));
   const blank = " ".repeat(art[0].length);
   const height = Math.max(art.length, offset + lines.length);
-  return Array.from({ length: height }, (_, i) => {
+  const rows = Array.from({ length: height }, (_, i) => {
     const left = painted[i] ?? blank;
     const right = lines[i - offset];
     return right === undefined ? left : `${left}${GAP}${right}`;
   });
+  return ["", ...rows, ""];
 }

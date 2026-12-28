@@ -85,6 +85,11 @@ const RELEASES = [
     ],
     offers: [],
   },
+  {
+    version: "0.3.6",
+    lines: ["the terminal banner has an empty line above and below it"],
+    offers: [],
+  },
 ];
 
 function coreParts(version) {
