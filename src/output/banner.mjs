@@ -1,6 +1,6 @@
 import { LOGO_UNICODE, LOGO_ASCII, LOGO_COLORS } from "./logo.mjs";
 
-const WIDE_FROM = 64;
+const WIDE_FROM = 72;
 const GAP = "   ";
 
 function paintRow(term, row, colors) {

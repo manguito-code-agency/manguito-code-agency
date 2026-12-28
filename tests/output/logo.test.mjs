@@ -6,12 +6,12 @@ import {
   LOGO_COLORS,
 } from "../../src/output/logo.mjs";
 
-test("the art is 12 rows and at most 22 columns, ASCII and colours match", () => {
-  assert.equal(LOGO_UNICODE.length, 12);
-  assert.equal(LOGO_ASCII.length, 12);
-  assert.equal(LOGO_COLORS.length, 12);
+test("the art is 16 rows and at most 28 columns, ASCII and colours match", () => {
+  assert.equal(LOGO_UNICODE.length, 16);
+  assert.equal(LOGO_ASCII.length, 16);
+  assert.equal(LOGO_COLORS.length, 16);
   for (const row of LOGO_UNICODE) {
-    assert.ok([...row].length <= 22);
+    assert.ok([...row].length <= 28);
     assert.equal([...row].length, [...LOGO_UNICODE[0]].length);
   }
   LOGO_ASCII.forEach((row, r) =>
@@ -27,9 +27,12 @@ test("the Unicode art uses Braille cells and spaces only", () => {
   for (const row of LOGO_UNICODE) assert.match(row, /^[ ⠁-⣿]*$/u);
 });
 
-test("the ASCII art tells leaves from body", () => {
-  assert.match(LOGO_ASCII[0], /\*/);
-  for (const row of LOGO_ASCII.slice(3)) assert.doesNotMatch(row, /\*/);
+test("the ASCII art tells leaves, body and eyes apart", () => {
+  assert.match(LOGO_ASCII[0], /^[ *.]*\*[ *.]*$/);
+  assert.match(LOGO_ASCII[9], /#/);
+  assert.doesNotMatch(LOGO_ASCII[9], /\*/);
+  assert.equal(LOGO_ASCII[6].match(/o+/g).length, 2);
+  assert.equal(LOGO_ASCII[14].match(/o+/g).length, 6);
 });
 
 test("the colour grid is aligned with the characters", () => {

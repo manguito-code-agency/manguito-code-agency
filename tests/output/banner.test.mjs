@@ -86,12 +86,12 @@ describe("layout", () => {
     assert.ok(lines.length > LOGO_UNICODE.length);
   });
 
-  test("the switch is at 64 columns", () => {
+  test("the switch is at 72 columns", () => {
     const at = (columns) =>
       renderBanner(build({ stream: { columns }, env: { NO_COLOR: "1" } }), info)
         .length;
-    assert.equal(at(64), LOGO_UNICODE.length);
-    assert.ok(at(63) > LOGO_UNICODE.length);
+    assert.equal(at(72), LOGO_UNICODE.length);
+    assert.ok(at(71) > LOGO_UNICODE.length);
   });
 });
 
