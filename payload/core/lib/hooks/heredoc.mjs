@@ -44,15 +44,47 @@ const HERE_STRING = /<<</g;
 const PLAIN_REFERENCE = /\$\{[A-Za-z_]\w*\}/g;
 const UNFOLLOWED =
   /\(\(|\$\[|[<>=]\(|\(\s*\)|(?:^|[\s;&|(])(?:case|exec|hash|enable|mkfifo|function|coproc|alias|eval|source|trap|shopt|setopt|unsetopt|emulate|foreach|repeat|\.)(?=[\s;]|$)/;
+const FOLDER_CALL =
+  /(?<=^|[\s;&|(])(?:cat|cd|du|eslint|find|git|grep|ls|npm|npx|pnpm|prettier|rg|tree|tsc|wc)(?:[ \t]+[^\s;&|()]+)+/g;
+const DOT_WORD = /(?<=[ \t])\.(?=[ \t]|$)/g;
+const CLOSES_TEST = /[ \t](?:\]\]?|\})(?=[ \t]|$)/;
 const ADDS_FOLDER = /(?<=^|[\s;&|(])git add \.(?=[\s;&|)]|$)/g;
 const ASSIGNED = /(?<=^|[\s;&|("'])([A-Za-z_]\w*)\+?=/g;
 const REFERENCES = new RegExp(REFERENCE.source, "g");
 const SINGLE_QUOTED = /'[^']*'/g;
 const OPENERS =
-  /\(|\{|(?<=^|[\s;&|(])(?:if|while|until|for|case|select)(?=[\s;]|$)/g;
+  /\(|\{|(?<=^|[\s;&|(])(?:if|while|until|for|case|select)(?=[\s;(<>]|$)/g;
 const CLOSERS =
   /\)|(?<=(?:^|[;&|(])[ \t]*)(?:\}|(?:done|fi|esac)(?=[\s;&|)<>]|$))/g;
 const COMMAND_BREAK = /;|&&|\|\||(?<![<>])&(?!>)/g;
+const RUNNER_EXEC =
+  /(?<=^|[\s;&|(])((?:pnpm|npm|yarn|bun|docker(?:[ \t]+compose)?)(?:[ \t]+-[\w-]+)*[ \t]+)exec(?=[ \t])/g;
+const LEADING_VALUES =
+  /^\s*(?:[A-Za-z_]\w*=(?:\$\((?:date|mktemp|pwd)(?:[ \t]+[\w%+=.,:/-]+)*\)|[^\s()$<>|]*)[ \t]+)+/;
+const HARMLESS_SUBSTITUTION = /\$\((?=(?:date|mktemp|pwd)\b)/g;
+const UNPLAIN_BRACE = /\$\{(?!#?\w+\})/;
+const BRACE_MARKS = /\$\{|[{}"']/g;
+const WRITES_PARAMETER =
+  /\$\(\(|\$\[|\$\{(?!#?\w+\}|\w+:?[-?+])|\$[#=~^+]*(?:\w+|[@*])\[/;
+const SUBSHELL = /\$\([^()]*\)/g;
+const SIMPLE_SUBSHELL = /\$\([^(){};|&]*\)/g;
+const PIPE_STAGE = /;|&&|\|\||\||(?<![<>])&(?!>)/;
+const ASSIGNMENT_WORD = /^([A-Za-z_]\w*)=/;
+const PLAIN_NAME = /^[a-z_][a-z0-9_]*$/;
+const KEEPS_VALUES = new Set(
+  (
+    ": awk bun cat cd chmod cp curl date diff docker du echo eslint exit " +
+    "false find git grep head jest jq ls mkdir mv node npm npx pnpm " +
+    "prettier pwd python python3 rg rm sed sleep sort tail tee touch tree " +
+    "true tsc uniq vitest wc yarn"
+  ).split(" "),
+);
+const BLOCK_END = /[)}]|(?<![\w./-])(?:fi|done|esac)(?![\w./-])/;
+const RENAMES_PROGRAM =
+  /(?<![\w.$-])(?:commands|functions|[gs]?aliases|BASH_CMDS|BASH_ALIASES)(?:\[|\+=)/;
+const INTERPRETER_NAME = /^python\w*$/i;
+const SELF_WRITTEN = /^(?:_|pipestatus|dirstack|match|mbegin|mend)$/i;
+const LISTED_BREAKS = new Set(["", ";", "&&"]);
 export const LITERAL = /^[A-Za-z0-9_./][A-Za-z0-9_./@%+=:,-]*$/;
 export const PLAIN_VALUES = Object.freeze({
   path: (text) => text,
@@ -706,23 +738,29 @@ function withCalls(variants, edits) {
   return variants === null || called === "" ? variants : [...variants, called];
 }
 
-function bareCode(line) {
+function bareCode(line, doubt) {
   let out = "";
   let at = 0;
+  let escapeEnd = 0;
   while (at < line.length) {
     const ch = line[at];
     if (ch === "\\") {
       if (at + 1 >= line.length) return null;
       out += "__";
       at += 2;
+      escapeEnd = at;
     } else if (ch === "'" || ch === '"') {
-      const end = skipQuoted(line, at, { multiline: false });
+      const end = skipQuoted(line, at, { multiline: true });
       if (end === UNCLOSED) return null;
-      if (ch === '"' && COMMAND_EXPANSION.test(line.slice(at, end)))
-        return null;
+      if (ch === '"') {
+        const span = line.slice(at, end);
+        if (COMMAND_EXPANSION.test(span)) return null;
+        if (unsureBrace(span.replace(/\\./gs, ""))) doubt();
+      }
       out += "_".repeat(end - at);
       at = end;
     } else if (ch === "#" && (at === 0 || COMMENT_LEAD.has(line[at - 1]))) {
+      if (out.includes("=~") || (at > 0 && at === escapeEnd)) doubt();
       break;
     } else if (ch === "#" && /[()]/.test(line[at - 1])) {
       return null;
@@ -733,7 +771,48 @@ function bareCode(line) {
       at += 1;
     }
   }
+  if (unsureBrace(out)) doubt();
   return out;
+}
+
+function unsureBrace(text) {
+  let depth = 0;
+  for (const [mark] of text.matchAll(BRACE_MARKS)) {
+    if (mark === "${") depth += 1;
+    else if (depth === 0) continue;
+    else if (mark === "}") depth -= 1;
+    else return true;
+  }
+  return depth > 0;
+}
+
+function pipesBlock(code) {
+  return code
+    .replace(SIMPLE_SUBSHELL, "_")
+    .split(COMMAND_BREAK)
+    .some((piece) => {
+      const end = BLOCK_END.exec(piece);
+      return end !== null && piece.includes("|", end.index);
+    });
+}
+
+function isArgument(call, at, text) {
+  if (CLOSES_TEST.test(call)) return false;
+  let end = at - 1;
+  while (text[end] === " " || text[end] === "\t") end -= 1;
+  if (text[end] === "=" || text.startsWith("[[", end - 1)) return false;
+  while ("&|!".includes(text[end])) end -= 1;
+  return text[end] !== "<" && text[end] !== ">";
+}
+
+function withoutLookalikes(code) {
+  return code
+    .replace(FOLDER_CALL, (call, at, whole) =>
+      isArgument(call, at, whole) ? call.replace(DOT_WORD, "_") : call,
+    )
+    .replace(RUNNER_EXEC, (call, runner, at, whole) =>
+      isArgument(call, at, whole) ? `${runner}_` : call,
+    );
 }
 
 function opened(code) {
@@ -745,27 +824,43 @@ function takesData(words) {
   return DATA_PROGRAMS.has(words[0]) || GIT_TAKES_STDIN.test(words.join(" "));
 }
 
-function dataOperator(line, code, at) {
+function commandAround(code, at) {
+  const breaks = [...code.matchAll(COMMAND_BREAK)];
+  const last = breaks.filter(({ index }) => index < at).at(-1);
+  const next = breaks.find(({ index }) => index > at);
+  return {
+    start: last === undefined ? 0 : last.index + last[0].length,
+    stop: next?.index ?? code.length,
+  };
+}
+
+function dataOperator(line, code, at, doubt) {
   if (!/^$|[ \t]$/.test(code.slice(0, at).slice(-1))) return null;
-  if (LINE_CONTINUES.test(code) || code.replace(/\|\|/g, "").includes("|")) {
-    return null;
-  }
+  if (LINE_CONTINUES.test(code)) return null;
+  if (UNPLAIN_BRACE.test(code)) doubt();
+  if (opened(code.slice(0, at).replace(PLAIN_REFERENCE, "_")) !== 0) doubt();
   const strip = line[at + 2] === "-";
   const from = skipBlanks(line, at + (strip ? 3 : 2));
   DELIMITER.lastIndex = from;
   const match = DELIMITER.exec(line);
   if (match === null) return null;
   const end = from + match[0].length;
-  const breaks = [...code.slice(0, at).matchAll(COMMAND_BREAK)];
-  const last = breaks.at(-1);
-  const start = last === undefined ? 0 : last.index + last[0].length;
-  if (code.slice(start).includes("(")) return null;
-  if (!takesData(tokenize(line.slice(start, at), "linux"))) return null;
+  const { start, stop } = commandAround(code, at);
+  if (code.slice(start, stop).includes("|")) return null;
+  const lead = LEADING_VALUES.exec(code.slice(start, at))?.[0].length ?? 0;
+  const head = start + lead;
+  if (code.slice(head, stop).includes("(")) return null;
+  const values = line.slice(start, head).replace(HARMLESS_SUBSTITUTION, "(");
+  if (values.includes("$")) doubt();
+  if (!takesData(tokenize(line.slice(head, at), "linux"))) return null;
   return {
+    start,
     strip,
     word: match[1] ?? match[2] ?? match[3] ?? match[4],
     bare: match[4] !== undefined,
     shell: `${line.slice(0, at)} ${line.slice(end)}`,
+    code: `${code.slice(0, at)} ${code.slice(end)}`,
+    target: `${line.slice(head, at)} ${line.slice(end, Math.max(end, stop))}`,
   };
 }
 
@@ -777,76 +872,206 @@ function closingLine(lines, from, { word, strip }) {
   return NOT_FOUND;
 }
 
-function assignsSpecialName(line) {
-  return [...line.matchAll(ASSIGNED)].some(([, name]) =>
-    SPECIAL_NAME.test(name),
+function assigns(line, pattern) {
+  return [...line.matchAll(ASSIGNED)].some(([, name]) => pattern.test(name));
+}
+
+function referencedNames(line) {
+  const names = new Set();
+  if (line.includes("\\$")) return null;
+  if (line.match(SINGLE_QUOTED)?.some((span) => span.includes("$"))) {
+    return null;
+  }
+  const rest = line.replace(REFERENCES, (_, braced, bare) => {
+    names.add(braced ?? bare);
+    return "";
+  });
+  return rest.includes("$") ? null : names;
+}
+
+function mentionedOnce(name, shell) {
+  const mention = new RegExp(`(?<![$\\w{/.-])${name}(?![\\w/.-])`, "g");
+  return shell.match(mention)?.length === 1;
+}
+
+function listedAssignments(line, code, tick) {
+  const found = new Map();
+  const breaks = [...code.matchAll(COMMAND_BREAK)].map((match) => ({
+    at: match.index,
+    after: match[0],
+  }));
+  let start = 0;
+  let before = "";
+  let depth = 0;
+  for (const { at, after } of [...breaks, { at: code.length, after: "" }]) {
+    const listed = LISTED_BREAKS.has(before) && LISTED_BREAKS.has(after);
+    tick();
+    const text = line.slice(start, at).trim();
+    if (listed && depth === 0 && !text.includes("$")) {
+      const read = readStatements(
+        text,
+        new Map(),
+        true,
+        tick,
+        PLAIN_VALUES.path,
+      );
+      if (read !== null && read.end === text.length) {
+        commit(found, read.changes);
+      }
+    }
+    depth += opened(code.slice(start, at).replace(PLAIN_REFERENCE, "_"));
+    start = at + after.length;
+    before = after;
+  }
+  return found;
+}
+
+function quotedLine(lines, from) {
+  let quote = null;
+  for (let index = from; index < lines.length; index += 1) {
+    const line = lines[index];
+    for (let at = 0; at < line.length; at += 1) {
+      const ch = line[at];
+      if (quote !== null) {
+        if (ch === "\\" && quote === '"') at += 1;
+        else if (ch === quote) quote = null;
+      } else if (ch === "\\") {
+        at += 1;
+      } else if (ch === "'" || ch === '"') {
+        quote = ch;
+      } else if (ch === "#" && (at === 0 || COMMENT_LEAD.has(line[at - 1]))) {
+        break;
+      }
+    }
+    if (quote === null) {
+      return { line: lines.slice(from, index + 1).join("\n"), last: index };
+    }
+  }
+  return null;
+}
+
+function withoutNames(line, names) {
+  return line.replace(REFERENCES, (whole, braced, bare) =>
+    names.has(braced ?? bare) ? "" : whole,
   );
 }
 
-function followsVariables(targets, kept, known) {
-  const names = new Set();
-  for (const line of targets) {
-    if (line.includes("\\$")) return false;
-    if (line.match(SINGLE_QUOTED)?.some((span) => span.includes("$"))) {
-      return false;
-    }
-    const rest = line.replace(REFERENCES, (_, braced, bare) => {
-      names.add(braced ?? bare);
-      return "";
-    });
-    if (rest.includes("$")) return false;
-  }
-  return [...names].every((name) => {
-    const mention = new RegExp(`(?<![$\\w{/.-])${name}(?![\\w/.-])`, "g");
-    return known.has(name) && kept.join("\n").match(mention)?.length === 1;
-  });
+function runsOnlyPrograms(code, targets) {
+  const outer = code.replace(SUBSHELL, "_");
+  return (
+    !outer.includes("(") &&
+    outer.split(PIPE_STAGE).every((stage) => {
+      for (const word of stage.split(/[ \t]+/)) {
+        if (word === "") continue;
+        const [, name] = ASSIGNMENT_WORD.exec(word) ?? [];
+        if (name === undefined) return KEEPS_VALUES.has(word);
+        if (!targets.has(name) && !PLAIN_NAME.test(name)) return false;
+      }
+      return true;
+    })
+  );
+}
+
+function keepsValues({ texts, codes }, targets) {
+  return (
+    !texts.some((text) => WRITES_PARAMETER.test(text)) &&
+    codes.every((code) => runsOnlyPrograms(code, targets))
+  );
 }
 
 export function withoutDataBodies(text, tick = () => {}) {
-  if (text.length > MAX_COMMAND_LENGTH || text.includes("\r")) return null;
+  if (!text.includes("<<") || text.includes("\r")) return null;
+  if (text.length > MAX_COMMAND_LENGTH) return null;
   const lines = text.split("\n");
   const kept = [];
-  const targets = [];
+  const targetLines = new Set();
+  const listed = new Map();
+  const shellRead = { texts: [], codes: [] };
+  const names = new Set();
+  const doubtful = new Set();
+  const certain =
+    readStatements(lines[0], new Map(), false, tick, PLAIN_VALUES.path)
+      ?.changes ?? new Map();
   let open = 0;
+  let continues = false;
+  let sure = true;
+  const doubt = () => {
+    sure = false;
+  };
   for (let at = 0; at < lines.length; at += 1) {
     tick();
-    const line = lines[at];
-    const code = bareCode(line);
+    const read = quotedLine(lines, at);
+    if (read === null) return null;
+    const { line } = read;
+    const code = bareCode(line, doubt);
     if (code === null) return null;
     const plain = code.replace(PLAIN_REFERENCE, "_");
-    const commands = plain.replace(ADDS_FOLDER, "git add _");
-    if (UNFOLLOWED.test(commands) || assignsSpecialName(line)) return null;
+    const commands = withoutLookalikes(plain);
+    if (assigns(line, SPECIAL_NAME)) return null;
+    if (UNFOLLOWED.test(commands)) {
+      if (UNFOLLOWED.test(plain.replace(ADDS_FOLDER, "git add _"))) return null;
+      doubt();
+    }
+    if (assigns(line, INTERPRETER_NAME)) doubt();
+    if (RENAMES_PROGRAM.test(line) || pipesBlock(plain)) doubt();
+    const listable = open === 0 && !continues;
+    continues = /(?:&&|\|)\s*$/.test(code);
+    const before = open;
     open += opened(plain);
     const [first, second] = code.replace(HERE_STRING, "___").split("<<");
     if (second === undefined) {
+      if (listable) commit(listed, listedAssignments(line, code, tick));
       kept.push(line);
+      shellRead.texts.push(line);
+      shellRead.codes.push(code);
+      at = read.last;
       continue;
     }
-    if (open !== 0 || code.replace(HERE_STRING, "").split("<<").length > 2) {
-      return null;
-    }
-    const operator = dataOperator(line, code, first.length);
+    if (read.last !== at) return null;
+    if (before !== 0 || open !== 0) doubt();
+    if (code.replace(HERE_STRING, "").split("<<").length > 2) return null;
+    const operator = dataOperator(line, code, first.length, doubt);
     if (operator === null) return null;
+    let referenced = referencedNames(operator.target);
+    if (referenced === null) {
+      referenced = referencedNames(operator.shell);
+      if (referenced === null) return null;
+      doubt();
+    }
+    const { start } = operator;
+    const sameLine = listable
+      ? listedAssignments(line.slice(0, start), code.slice(0, start), tick)
+      : new Map();
+    for (const name of referenced) {
+      names.add(name);
+      if (SELF_WRITTEN.test(name)) doubt();
+      if (certain.has(name)) continue;
+      if (!listed.has(name) && !sameLine.has(name)) return null;
+      doubtful.add(name);
+    }
+    if (listable) commit(listed, listedAssignments(line, code, tick));
     const close = closingLine(lines, at + 1, operator);
     if (close === NOT_FOUND) return null;
     const body = lines.slice(at + 1, close).join("\n");
     const calls = operator.bare ? unquotedCalls(body, tick) : [];
     if (calls === null) return null;
+    if (operator.bare) shellRead.texts.push(body);
+    shellRead.texts.push(operator.shell);
+    shellRead.codes.push(operator.code);
+    targetLines.add(kept.length);
     kept.push(operator.shell, ...calls.map((call) => `(${call})`));
-    targets.push(operator.shell);
     at = close;
   }
-  if (targets.length === 0 || open !== 0) return null;
-  const known = readStatements(
-    lines[0],
-    new Map(),
-    false,
-    tick,
-    PLAIN_VALUES.path,
-  )?.changes;
-  return followsVariables(targets, kept, known ?? new Map())
-    ? kept.join("\n")
-    : null;
+  if (targetLines.size === 0) return null;
+  if (open !== 0) doubt();
+  const shell = kept.join("\n");
+  if (![...names].every((name) => mentionedOnce(name, shell))) return null;
+  if (doubtful.size === 0) return { shell, unset: null, sure };
+  if (doubtful.size > 1 || !keepsValues(shellRead, names)) return null;
+  const unset = kept.map((line, at) =>
+    targetLines.has(at) ? withoutNames(line, doubtful) : line,
+  );
+  return { shell, unset: unset.join("\n"), sure };
 }
 
 export function extractHeredocs(

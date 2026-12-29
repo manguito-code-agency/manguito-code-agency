@@ -90,6 +90,13 @@ const RELEASES = [
     lines: ["the terminal banner has an empty line above and below it"],
     offers: [],
   },
+  {
+    version: "0.3.7",
+    lines: [
+      "the guard no longer asks about a harmless command because of script text in a heredoc, pnpm exec, a dot folder, a pipe elsewhere on the line, quoted text over several lines or a target folder variable set on an earlier line, not only the first",
+    ],
+    offers: [],
+  },
 ];
 
 function coreParts(version) {

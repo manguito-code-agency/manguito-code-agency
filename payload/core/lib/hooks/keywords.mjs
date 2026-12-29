@@ -13,9 +13,9 @@ const LOOP_STARTERS = new Set(["while", "until", "for", "select"]);
 const CASE_OR_FOR = new Set(["for", "select", "case"]);
 const MOVING_WORDS = new Set(["cd", "pushd", "popd", "eval", "builtin"]);
 const BRACE_CLOSER_TAIL = /^[<>&\d]/;
-const UNMATCHED =
+export const UNMATCHED =
   "Guard: a shell function here has no closing brace the guard can find. Confirm it by hand.";
-const SHAPE =
+export const SHAPE =
   "Guard: a shell function here is written in a form the guard cannot follow. Confirm it by hand.";
 
 function skipSpaces(text, at) {

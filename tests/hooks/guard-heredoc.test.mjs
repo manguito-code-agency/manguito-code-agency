@@ -2,8 +2,12 @@ import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { basename } from "node:path";
+import { performance } from "node:perf_hooks";
 import { createShellChecker } from "../../payload/core/lib/hooks/guard-shell.mjs";
-import { extractHeredocs } from "../../payload/core/lib/hooks/heredoc.mjs";
+import {
+  extractHeredocs,
+  withoutDataBodies,
+} from "../../payload/core/lib/hooks/heredoc.mjs";
 import {
   Undecidable,
   splitReadings,
@@ -917,6 +921,7 @@ test("heredoc body the guard cannot read names the cause", () => {
 });
 
 const ODD = 'it\'s one\n"""three\nand a ` tick';
+const ARROW = "const f = (a) => { return a };\nif (f(1)) { g() }";
 const WORDS = Array.from({ length: 300 }, (_, at) => `value ${at} = next`).join(
   "\n",
 );
@@ -947,11 +952,195 @@ const SET_ASIDE = [
   ["a whole folder staged first", `git add . && ls\n${fed("python3 -")}`],
   ["a delete after the odd quote", fed("python3 -", `${ODD}\n${PAY}`)],
   ["a variable set on the first line", `D=out; ls\n${fed('cat > "$D/f"')}`],
+  ["a variable set on a later line", `ls\nD=out\n${fed('cat > "$D/f"')}`],
+  ["a variable set after a move", `cd sub; D=out; ls\n${fed('cat > "$D/f"')}`],
+  [
+    "a body with an arrow function",
+    `cd sub; ${fed("cat > a.js", ARROW)}\nnode a.js`,
+  ],
+  [
+    "a body with a python function",
+    fed("python3 -", "def f(a):\n    return a"),
+  ],
+  ["a package runner after it", `${fed("python3 -")}\npnpm exec jest a`],
+  ["a dot folder after it", `${fed("python3 -")}\nnpx tsc -p . | head`],
+  ["a pipe earlier on the line", `ls | head; ${fed("python3 -")}`],
+  ["a value from a substitution before it", fed("T=$(date '+%Y') python3 -")],
+  [
+    "quoted text over several lines",
+    `${fed("python3 -")}\nnode -e '\nlet a\n'`,
+  ],
+  ["values from two substitutions", fed("T=$(mktemp -d) U=$(pwd) python3 -")],
+  [
+    "a substitution before a later pipe",
+    `${fed("python3 -")}\necho $(date) | head`,
+  ],
 ];
+
+const HOSTILE = `${ODD}\n${PAY}`;
+const hostile = (opening) => fed(opening, HOSTILE);
+const piped = (before, rest) =>
+  `${before} ${hostile("cat").replace("<<'E'", `<<'E'; ${rest}`)}`;
+const redirected = (to) =>
+  hostile("cat").replace("<<'E'", `<<'E' > target.tx*(e:${to}:)`);
+const KIT_TARGET = fed('cat > "$D/kit.json"');
+const thenSet = (move) => `ls\n${KIT_TARGET}\n${move}`;
+const copied = (change) => `ls\nA=/tmp\n${change}\nD=$A\n${KIT_TARGET}`;
+const rewritten = (change) => `ls\nD=out\n${change}\n${fed('cat > "$D/f"')}`;
+const blank = (first, target) => `${first}\nfalse && P=x\n${fed(target)}`;
+const DOUBLE = `: "\${x:-"'"}"`;
+const veiled = (hidden) => `${DOUBLE}\n${hidden}\n${DOUBLE}\n${hostile("cat")}`;
+const ranLater = (first) => `${first}\n${hostile("cat")}\nsh s.sh`;
+
+const stillAsked = (folder) => {
+  const kit = `${folder}/.agents`;
+  return [
+    ...labelled("a value that reads the body", [
+      ["sh before cat", fed("T=$(sh) cat", `# it's\n${PAY}`)],
+      ["sh before python", hostile("T=$(sh) python3 -")],
+      ["bash before cat", hostile("T=$(bash) cat")],
+      ["zsh before tee", hostile("X=$(zsh) tee f")],
+      ["a force push", fed("T=$(sh) cat", "# it's\ngit push --force")],
+      ["after a plain value", hostile("A=1 T=$(sh) cat")],
+      ["after a listed one", hostile("T=$(date) U=$(sh) cat")],
+      ["a quoted expansion", hostile('T="${(e)x}" cat')],
+      ["a longer name", hostile("T=$(datex) cat")],
+    ]),
+    ...labelled("a renamed program", [
+      ["date in front", `commands[date]=/bin/sh\n${hostile("T=$(date) cat")}`],
+      ["a zsh function table", `functions[cat]=sh\n${hostile("cat")}`],
+      ["a bash command table", `BASH_CMDS[cat]=/bin/sh\n${hostile("cat")}`],
+    ]),
+    ...labelled("a redirect that runs code", [
+      ["after cat", redirected("'sh'")],
+      ["after python", redirected("'sh'").replace("cat", "python3 -")],
+      ["after a brace", redirected("sh").replace("> t", "${x:-;} > t")],
+      [
+        "a pipe after a brace",
+        hostile("cat").replace("<<'E'", "<<'E' ${x:-;} | sh"),
+      ],
+    ]),
+    ...labelled("a name set after the heredoc", [
+      ["on a later line", thenSet(`cd ${kit}; D=.`)],
+      ["on the operator line", KIT_TARGET.replace("<<'E'", "<<'E'; D=.")],
+      ["on its own line", thenSet("D=.")],
+    ]),
+    ...labelled("a second name that may be empty", [
+      [
+        "beside a first line one",
+        blank(`D=${folder}; ls`, 'cat > "$D/${P}.agents/kit.json"'),
+      ],
+      [
+        "beside a later one",
+        blank(`ls\nD=${folder}`, 'cat > "$D/${P}.agents/kit.json"'),
+      ],
+    ]),
+    ...labelled("a copy of a changed name", [
+      ["by a loop", copied(`for A in ${kit}; do :; done`)],
+      ["by read", copied(`read A <<< ${kit}`)],
+      ["by printf", copied(`printf -v A %s ${kit}`)],
+    ]),
+    ...labelled("a name written another way", [
+      ["printf -vD", rewritten(`printf -vD %s ${kit}`)],
+      ["read -raD", rewritten(`read -raD <<< ${kit}`)],
+      ["a quoted zsh default", rewritten(`: "\${D::=${kit}}"`)],
+      ["a computed name", rewritten(`n=xD; read -r "\${n#x}" <<< ${kit}`)],
+      ["a bare computed name", rewritten(`command read -r $n <<< ${kit}`)],
+      ["a glob qualifier", rewritten("ls *(e:'read $n':)")],
+      ["a zsh subscript", rewritten("echo $a[n]")],
+      ["a numeric shell setting", rewritten('n=D\nSHLVL="$n=5"')],
+      [
+        "an unquoted body",
+        `false && D=x\ncat <<E > "$D/kit.json"\nit's \${D:=${kit}}\nE`,
+      ],
+      [
+        "arithmetic in a body",
+        `false && D=x\ncat <<E > "$D/kit.json"\nit's $((D=5))\nE`,
+      ],
+    ]),
+    ...labelled("a block piped to a shell", [
+      ["behind if(", piped("if(true) then :;", "fi | sh; : stash@{0}")],
+      ["behind a false closer", piped("{ : ${a+))};", ": ${a+x}; } | sh")],
+      ["with a redirect", piped("{ : ${a+))};", ": ${a+x}; } 2>&1 | sh")],
+      ["a while loop", piped("while(true) do :;", "done | sh; : stash@{0}")],
+      ["an until loop", piped("until(false) do :;", "done | sh; : stash@{0}")],
+    ]),
+    ...labelled("quoted text that hides a line", [
+      ["a function", veiled("cat() { sh; }")],
+      ["an alias", veiled("alias cat=sh")],
+      ["a redirected shell", `${veiled("exec > s.sh")}\nsh s.sh`],
+      ["a piped group", `${veiled("{")}\n${DOUBLE}\n} | sh\n${DOUBLE}`],
+      [
+        "a regex test",
+        `[[ a =~ x|#' ]]\n' ]]; alias cat=sh; : '\n#'\n${hostile("cat")}`,
+      ],
+    ]),
+    ...labelled("a redirect to a file named like a program", [
+      ["git before a dot", `> git . env.sh\n${fed("python3 -")}`],
+      ["a clobber", `>| git . env.sh\n${fed("python3 -")}`],
+      ["npm before exec", ranLater("> npm exec > s.sh")],
+    ]),
+    ...labelled("a name the shell writes itself", [
+      [
+        "on a later line",
+        `ls\n_=out\nls ${kit}\n${fed('cat > "$_/kit.json"')}`,
+      ],
+      [
+        "on the first line",
+        `_=out; ls\nls ${kit}\n${fed('cat > "$_/kit.json"')}`,
+      ],
+    ]),
+    ...labelled("an escaped character before a comment mark", [
+      [
+        "a blank",
+        hostile("T=$(date) cat -").replace("<<'E'", "<<'E' \\ # | sh"),
+      ],
+      ["a semicolon", hostile("cat -").replace("<<'E'", "<<'E' \\;# | sh")],
+    ]),
+    ...labelled("a dot after a shell test", [
+      [
+        "compared",
+        `if [[ git == git ]] . ./s.sh\n: \${a+))}\n${fed("python3 -")}`,
+      ],
+      [
+        "with an option",
+        `if [[ -n git ]] . ./s.sh\n: \${a+))}\n${fed("python3 -")}`,
+      ],
+    ]),
+    ...labelled("a python setting", [
+      ["PYTHONPATH in front", fed("PYTHONPATH=. python3 -")],
+      ["PYTHONSTARTUP in front", fed("PYTHONSTARTUP=x.py python3 -")],
+      ["PYTHONHOME earlier", `ls\nexport PYTHONHOME=x\n${fed("python3 -")}`],
+    ]),
+  ];
+};
 
 const NOT_SET_ASIDE = [
   ["an unknown target", fed('cat > "$D/f"')],
-  ["a target set later", `ls\nD=out\n${fed('cat > "$D/f"')}`],
+  [
+    "a target that is a kit path when its name is unset",
+    `false && D=x; ${fed(`cat > $D${ws}/.agents/kit.json`)}`,
+  ],
+  [
+    "a target whose name takes a default",
+    `false && D=x\n: "\${D:=out}"\n${fed('cat > "$D/f"')}`,
+  ],
+  [
+    "a pipe to a shell after another command",
+    `ls; ${fed("cat").replace("<<'E'", "<<'E' | sh")}`,
+  ],
+  [
+    "a group piped to a shell",
+    `{ ${fed("cat").replace("<<'E'", "<<'E'; } | sh")}`,
+  ],
+  [
+    "a group opened a line above and piped to a shell",
+    `{ ls\n${fed("cat").replace("<<'E'", "<<'E'; } | sh")}`,
+  ],
+  [
+    "a dot that sources after another command",
+    `ls; . env.sh\n${fed("python3 -")}`,
+  ],
   ["a target set twice", `D=out; ls\nread D\n${fed('cat > "$D/f"')}`],
   ["a quoted target reference", `D=out; ls\n${fed("cat > '$D/f'")}`],
   ["a changed search path", `PATH=/x; ls\n${fed("python3 -")}`],
@@ -1039,6 +1228,71 @@ describe("a data body the line reading cannot follow is set aside", () => {
     });
   }
 
+  test("a kit write through a variable set later is denied", () => {
+    const command = `ls\nD=${ws}/.agents\n${fed('cat > "$D/kit.json"')}`;
+    assert.equal(shell(command), "deny");
+  });
+
+  test("many commands before an odd quote stay fast", () => {
+    const command = `${"if a; then b; fi; ".repeat(1500)}\n${fed("python3 -")}`;
+    const started = performance.now();
+    withoutDataBodies(command);
+    assert.ok(performance.now() - started < 500);
+  });
+
+  const DOTTED = [
+    ["a delete", `find ~ -delete\nfoo`, "deny"],
+    ["a delete in a substitution", `echo $(${PAY})\nfoo`, "deny"],
+    ["ls", "ls", "ask"],
+    ["git add", "git add", "ask"],
+  ];
+  for (const [name, opening, expected] of DOTTED) {
+    test(`a long run of dots after ${name} is ${expected} and fast`, () => {
+      const dots = ". ".repeat(16000);
+      const command = `${opening} ${dots}\n${fed("python3 -")}`;
+      const started = performance.now();
+      assert.equal(shell(command), expected);
+      assert.ok(performance.now() - started < 1500);
+    });
+  }
+
+  const UNSURE_FIRST = [
+    ["a loop into a pipe", "for f in a; do echo $f; done | head"],
+    ["a subshell into a pipe", "(ls) | head"],
+    ["a quote inside a quoted expansion", 'echo "${x:-"y"}"'],
+    ["a regex test with a comment", "[[ a =~ b ]] && ls # hi"],
+    ["an exported python setting", "export PYTHONPATH=src"],
+    ["a python setting in front", "PYTHONPATH=src python3 a.py"],
+    ["a python name", "PYTHON=python3; ls"],
+    ["a renamed program", "commands[x]=y; ls"],
+    ["an open brace", "echo ${a:-{}"],
+    ["a redirect named like a program", "> git add .; ls"],
+  ];
+  const LATER = [
+    ["a delete", () => PAY],
+    ["a force push", () => "git push -f origin main"],
+    ["a kit write", () => `echo x > ${ws}/.agents/kit.json`],
+    ["a zsh forced write", () => `echo x >! ${ws}/.agents/kit.json`],
+  ];
+  for (const [first, line] of UNSURE_FIRST) {
+    for (const [later, hit] of LATER) {
+      test(`${later} is denied after ${first}`, () => {
+        const command = `${line}\n${fed("python3 -")}\n${hit()}`;
+        assert.equal(shell(command), "deny");
+      });
+    }
+    test(`a kit write by a heredoc is denied after ${first}`, () => {
+      const data = fed('cat > "$D/kit.json"');
+      const command = `D=${ws}/.agents; ls\n${line}\n${data}`;
+      assert.equal(shell(command), "deny");
+    });
+  }
+
+  test("a delete after a heredoc behind a closed group is denied", () => {
+    const command = `{ ls\n}; ${fed("python3 -")}\n${PAY}`;
+    assert.equal(shell(command), "deny");
+  });
+
   test("a kit write through a known variable is denied", () => {
     const command = `D=${ws}/.agents; ls\n${fed('cat > "$D/kit.json"')}`;
     assert.equal(shell(command), "deny");
@@ -1070,7 +1324,7 @@ describe("a data body the line reading cannot follow is set aside", () => {
     assert.equal(shell(`python3 - <<E\nit's\n$(${PAY})\nE`), "deny");
   });
 
-  for (const [name, command] of NOT_SET_ASIDE) {
+  for (const [name, command] of [...NOT_SET_ASIDE, ...stillAsked(ws)]) {
     test(`${name} still asks`, () => {
       assert.equal(shell(command), "ask");
     });

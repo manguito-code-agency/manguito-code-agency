@@ -64,11 +64,12 @@ import {
 import { namesKitItem } from "./kit-names.mjs";
 import { variableReadings } from "./variables.mjs";
 import { createWideValues } from "./wide-values.mjs";
-import { planStructure } from "./keywords.mjs";
+import { SHAPE, UNMATCHED, planStructure } from "./keywords.mjs";
 import { readSubstitutions } from "./substitutions.mjs";
 import { unbrace } from "./brace-expansion.mjs";
 import { expandsDotfiles, patternList, spelledOut } from "./shell-patterns.mjs";
 import {
+  KEYWORD_SHAPE,
   Undecidable,
   joinedReadings,
   redirectTargets,
@@ -135,6 +136,15 @@ const JOINED_LIST = new Set(["$*", "${*}"]);
 const CDPATH_FREE = /^(?:[/\\]|[A-Za-z]:|\.{1,2}(?:[/\\]|$))/;
 const LOST_FOLDER =
   "Guard: this command changes a kit file or folder by a relative path, and the guard cannot tell which folder it runs in. Confirm it by hand.";
+const MISREAD_TEXT = new Set([
+  FOLDERS_FORKED,
+  KEYWORD_SHAPE,
+  LOST_FOLDER,
+  SHAPE,
+  UNMATCHED,
+]);
+const TOO_COMPLEX =
+  "too long or too complex to check safely. Confirm it by hand or split it up.";
 const REARRANGED_ARGUMENTS =
   "Guard: a shell function here shifts or reshapes its arguments before running them, so the guard cannot tell what it runs. Confirm it by hand.";
 const UNFINISHED =
@@ -293,6 +303,10 @@ function pushConfigRefs(setting) {
 
 function result(action, message) {
   return { action, message };
+}
+
+function uncheckable(reason) {
+  return result("ask", `Guard: this command is ${reason}`);
 }
 
 function askOnConfirm(run) {
@@ -1246,18 +1260,67 @@ export function createShellChecker(
     const checkVariant = (variant) =>
       checkText(variant, startCwd, depth, known, outer);
     const before = { segments: limits.segments, tokens: limits.tokens };
+    let verdict = null;
+    let failure = null;
     try {
-      return checkHeredocs(command, checkVariant);
+      verdict = checkHeredocs(command, checkVariant);
     } catch (error) {
       if (!(error instanceof TooComplex)) throw error;
-      const shellOnly = withoutDataBodies(command, tick);
-      if (shellOnly === null) throw error;
-      Object.assign(limits, before, { setAside: true });
-      const own = checkVariant(shellOnly);
-      if (own?.action === "block") return own;
-      const resolved = checkResolved([shellOnly], checkVariant);
-      return resolved?.action === "block" ? resolved : (own ?? resolved);
+      failure = error;
     }
+    if (failure === null && !MISREAD_TEXT.has(verdict?.message)) return verdict;
+    const aside = withoutDataBodies(command, tick);
+    if (aside !== null) {
+      const { segments, tokens, setAside } = limits;
+      Object.assign(limits, before, { setAside: true });
+      const own = aside.sure
+        ? guarded(failure === null, () => checkAside(aside, checkVariant))
+        : guarded(true, () => checkUnsure(aside, checkVariant));
+      if (own.settled) return own.verdict;
+      if (failure === null) {
+        Object.assign(limits, { segments, tokens, setAside });
+      } else if (!aside.sure) return uncheckable(TOO_COMPLEX);
+    }
+    if (failure !== null) throw failure;
+    return verdict;
+  }
+
+  function blockedAside(shell, checkVariant) {
+    const own = checkVariant(shell);
+    if (own?.action === "block") return { blocked: own };
+    const resolved = checkResolved([shell], checkVariant);
+    if (resolved?.action === "block") return { blocked: resolved };
+    return { asked: own ?? resolved };
+  }
+
+  function guarded(catches, run) {
+    try {
+      return run();
+    } catch (error) {
+      const expected =
+        error instanceof TooComplex || error instanceof NeedsConfirm;
+      if (!catches || !expected) throw error;
+      return { settled: false };
+    }
+  }
+
+  function checkUnsure({ shell }, checkVariant) {
+    const { blocked } = blockedAside(shell, checkVariant);
+    return { settled: blocked !== undefined, verdict: blocked };
+  }
+
+  function checkAside({ shell, unset }, checkVariant) {
+    const { blocked, asked } = blockedAside(shell, checkVariant);
+    if (blocked !== undefined) return { settled: true, verdict: blocked };
+    const emptied =
+      unset === null
+        ? []
+        : [
+            judgeApart([unset], checkVariant),
+            checkResolved([unset], checkVariant),
+          ];
+    const settled = emptied.every((found) => found === null);
+    return { settled, verdict: asked };
   }
 
   function checkHeredocs(command, checkVariant) {
@@ -1662,11 +1725,11 @@ export function createShellChecker(
       const plain = plainBlock();
       if (plain !== null) return plain;
       if (error instanceof NeedsConfirm) return result("ask", error.message);
-      const reason =
+      return uncheckable(
         error instanceof TooComplex
-          ? "too long or too complex to check safely. Confirm it by hand or split it up."
-          : "not checkable safely. Confirm it by hand.";
-      return result("ask", `Guard: this command is ${reason}`);
+          ? TOO_COMPLEX
+          : "not checkable safely. Confirm it by hand.",
+      );
     }
   }
 

@@ -21,7 +21,7 @@ const MAX_UNKNOWN_VALUES = 4;
 const MAX_WRAPPER_STEPS = 256;
 const TOO_MANY_WRAPPERS =
   "Guard: this command stacks too many wrappers to read. Confirm it by hand.";
-const KEYWORD_SHAPE =
+export const KEYWORD_SHAPE =
   "Guard: this command uses a shell keyword form the guard cannot follow. Confirm it by hand.";
 const OPENING_WORDS = new Set([
   "{",
