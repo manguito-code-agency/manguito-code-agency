@@ -104,8 +104,9 @@ describe("a variable set in the same command is resolved", () => {
   }
 
   test("an expansion far longer than the command is given up on", () => {
-    const command = `V=${"a".repeat(500)}; ${"echo $V;".repeat(400)}`;
+    const command = `V=${"a".repeat(500)}; ${"echo $V;".repeat(2100)}`;
     assert.equal(variableReadings(command, "/h"), null);
-    assert.equal(driver.shell(command, ws), "ask");
+    assert.equal(driver.shell(command, ws), "pass");
+    assert.equal(driver.shell(`${command} rm x`, ws), "ask");
   });
 });

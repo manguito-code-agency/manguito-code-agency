@@ -174,7 +174,7 @@ test("init prints name, repo and license, then installs matching skills without 
   });
   assert.equal(result.code, 0, result.err);
   assert.equal(prompts, 0);
-  assert.match(result.out, /Third-party skills to install:/);
+  assert.match(result.out, /Extra skills to install:/);
   assert.match(
     result.out,
     /animate-expo {2}emilkowalski\/skills@82d613b2 {2}MIT/,
@@ -284,7 +284,7 @@ test("no network: the step is skipped with a notice and init still succeeds", as
   assert.equal(result.code, 0, result.err);
   assert.match(
     result.out,
-    /Note: Third-party skills skipped \(network unreachable\)/,
+    /Note: Extra skills skipped \(network unreachable\)/,
   );
   assert.equal(fetcher.calls.fetch.length, 1);
   assert.deepEqual(world.lock().thirdParty, []);
@@ -374,7 +374,7 @@ test("skills list shows catalog entries that are available but not installed", a
   const result = await world.mca(["skills", "list"], {
     fetcher: fakeFetcher(),
   });
-  assert.match(result.out, /No third-party skills installed\./);
+  assert.match(result.out, /No extra skills installed\./);
   assert.match(
     result.out,
     /available: gestures {2}emilkowalski\/skills {2}MIT/,

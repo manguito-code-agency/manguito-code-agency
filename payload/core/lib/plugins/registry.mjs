@@ -272,6 +272,7 @@ export function createRegistry({
   cacheDir = null,
   now = Date.now,
   kitVersion = null,
+  signal = null,
 }) {
   if (!ORG.test(org) || !TOPIC.test(topic)) {
     throw new RegistryError(
@@ -286,7 +287,9 @@ export function createRegistry({
       response = await request(url, {
         headers: { accept, "user-agent": "mca" },
         redirect: "error",
-        signal: globalThis.AbortSignal.timeout(TIMEOUT_MS),
+        signal: globalThis.AbortSignal.any(
+          [globalThis.AbortSignal.timeout(TIMEOUT_MS), signal].filter(Boolean),
+        ),
       });
       if (!response.ok) throw statusError(response);
       return {

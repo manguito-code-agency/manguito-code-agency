@@ -172,13 +172,3 @@ test("a file where the folder should be is refused", async () => {
   assert.equal(result.code, 1);
   assert.match(result.err, /:0 not-a-folder$/m);
 });
-
-test("a report page outside reports is refused", async () => {
-  const result = await shoot({
-    target: "notes.html",
-    prepare: (root) => writeAt(root, "notes.html", "x"),
-  });
-  assert.equal(result.code, 1);
-  assert.match(result.err, /notes\.html:0 outside-reports$/m);
-  assert.equal(result.calls.length, 0);
-});

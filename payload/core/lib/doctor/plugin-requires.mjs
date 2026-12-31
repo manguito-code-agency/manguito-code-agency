@@ -69,7 +69,7 @@ async function checkPlugin(add, record, context) {
     add(
       "plugin-requires",
       "ok",
-      `${record.name}: sign-in for connector ${requirement.connector} is checked in the harness; if you have not signed in: ${steps.join("; ")}`,
+      `${record.name}: sign-in for connector ${requirement.connector} is checked in your agent app; if you have not signed in: ${steps.join("; ")}`,
     );
   }
   if (unmet.length + waiting.length > 0) return;

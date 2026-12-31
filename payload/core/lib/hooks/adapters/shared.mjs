@@ -9,6 +9,8 @@ export function blankEvent(harness) {
     shellDialect: "bash",
     content: "",
     prompt: "",
+    promptSource: "",
+    promptId: "",
     sessionId: "",
     cwd: "",
     workspaceRoots: [],
@@ -17,6 +19,8 @@ export function blankEvent(harness) {
     lastMessage: "",
     continuation: false,
     subagent: false,
+    parentSessionId: "",
+    agentsRunning: false,
     turnStart: false,
   };
 }

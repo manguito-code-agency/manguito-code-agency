@@ -1,11 +1,11 @@
 import { commandUnits } from "./command-units.mjs";
+import { KIT_PROGRAMS, KIT_SCRIPTS } from "./kit-names.mjs";
+import { ownsCommand, runsOwnerCommand } from "./owner-command.mjs";
 import { isGatedSkill } from "../state/program-consent.mjs";
 import { commandOperands, shellName } from "./shell-flags.mjs";
 import { ASSIGNMENT, parseWrapper, programName } from "./wrappers.mjs";
 
 const PACKAGE = "manguito-code-agency";
-const CLI_SCRIPTS = ["mca.mjs", "agency.mjs"];
-const CLI_NAMES = new Set(["mca", ...CLI_SCRIPTS]);
 const INSTALLER = "install.sh";
 const KIT_VARIABLE = "MCA";
 const VERB = /^(?:init|update|--yes|-y)(?:\.\w+)?$/;
@@ -137,7 +137,7 @@ function packageName(token) {
 
 function namesProgram(token) {
   const name = programName(token);
-  return CLI_NAMES.has(name) || CLI_SCRIPTS.some((s) => name.endsWith(s));
+  return KIT_PROGRAMS.has(name) || KIT_SCRIPTS.some((s) => name.endsWith(s));
 }
 
 function namesTarget(token, throughRunner) {
@@ -263,7 +263,7 @@ function programStage(words, known) {
     return "call";
   }
   const name = programName(first);
-  if (CLI_NAMES.has(name) || name === INSTALLER) return "call";
+  if (KIT_PROGRAMS.has(name) || name === INSTALLER) return "call";
   if (name === "node") {
     const file = args.find((arg) => !NODE_FLAG.test(arg));
     if (file === "-v" || file === "--version") return "data";
@@ -506,8 +506,18 @@ function judgeUnit(unit, state) {
     named &&
     answers &&
     found.some((one) => one.kind !== "data" && one.kind !== "shell");
+  const owning = runsOwnerCommand({
+    stages: unit.stages,
+    found,
+    risky,
+    isKit: (word) => namesTarget(word, throughRunner),
+    holds: (name) => name === KIT_VARIABLE || state.vars.has(name),
+    heldOwner: (texts) =>
+      variablesIn(texts).some((name) => state.vars.get(name)?.owner),
+  });
   return {
     named,
+    owning,
     verb,
     answers,
     answering,
@@ -536,6 +546,7 @@ function heldValue(value, vars) {
     loose,
     verb: parts.some((part) => VERB.test(part)),
     answers: answersIn(parts),
+    owner: ownsCommand([value], (word) => namesTarget(word, runner)),
   };
 }
 
@@ -565,7 +576,7 @@ export function meetsUnplainKit(command) {
     const { unit, depth } = queue[at];
     const judged = judgeUnit(unit, state);
     risky ||= judged.risky;
-    if (judged.answering) return true;
+    if (judged.answering || judged.owning) return true;
     if (judged.named && judged.verb && !judged.plain) return true;
     answerable ||= judged.named && (judged.verb || judged.answers);
     for (const target of judged.writes) {

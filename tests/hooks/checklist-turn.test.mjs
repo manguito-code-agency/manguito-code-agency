@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { parseOut } from "../helpers/hooks-fixture.mjs";
 import {
+  AGENT,
   DAY_MS,
   HEADER,
   cleanWorlds,
@@ -22,7 +23,6 @@ function each(rows, title, body) {
   for (const row of rows) test(title(row), () => body(row));
 }
 
-const AGENT = [toolCall("a1", "Agent"), toolResult("a1")];
 const ASK = [toolCall("q1", "AskUserQuestion"), toolResult("q1")];
 
 function quiet(options = {}) {
@@ -99,6 +99,30 @@ each(
   },
 );
 
+const ownerWords = [
+  ["replace the blue with green", "pass"],
+  ["drop the shadow", "pass"],
+  ["make the line stop at the edge", "pass"],
+  ["done with the header, a bit smaller", "pass"],
+  ["pause the animation", "pass"],
+  ["drop it", "block"],
+  ["Stop.", "block"],
+  ["done", "block"],
+  ["replace this step", "block"],
+  ["pause here", "block"],
+  ["skip the test", "block"],
+];
+
+each(
+  ownerWords,
+  ([text, want]) => `unsaved checklist, the owner said "${text}" -> ${want}`,
+  ([text, want]) => {
+    const w = quiet();
+    writeTranscript(w.transcript, [human(text)]);
+    assert.equal(verdict(w), want);
+  },
+);
+
 test("the block names the topic, the reason and the status words", () => {
   const w = quiet();
   writeTranscript(w.transcript, [human("skip the test and ship"), ...AGENT]);
@@ -125,13 +149,11 @@ test("a continuation, a subagent and the skip variable never trigger", () => {
   );
 });
 
-test("an unreadable transcript falls back to the file-change rule", () => {
-  const quietWorld = quiet();
-  writeFileSync(quietWorld.transcript, "not json at all\n{broken");
-  assert.equal(verdict(quietWorld), "pass");
-  const changed = world({ fileAge: 1000 });
-  writeFileSync(changed.transcript, "not json at all");
-  assert.equal(verdict(changed), "block");
+test("an unreadable transcript never holds the stop", () => {
+  for (const w of [quiet(), world({ fileAge: 1000 })]) {
+    writeFileSync(w.transcript, "not json at all\n{broken");
+    assert.equal(verdict(w), "pass");
+  }
 });
 
 test("a topic with every row closed is not named by a status word", () => {
@@ -152,7 +174,7 @@ test("antigravity warns on a status word and queues the message", () => {
   );
   assert.match(
     next.injectSteps[0].systemMessage.systemMessage,
-    /not saved this turn/,
+    /not updated this turn/,
   );
 });
 
@@ -160,7 +182,7 @@ const consistencyCases = [
   [
     "a Done count below the closed rows",
     `Updated: today | Done: 3 of 5\n\n${statusTable(["done", "done", "done", "done", "todo"])}`,
-    /Done: 3 of 5.*4 of 5 closed.*Write Done: 4 of 5/,
+    /Done: 3 of 5.*4 of 5 done.*Write Done: 4 of 5/,
   ],
   [
     "a Done total that is not the row count",
@@ -171,6 +193,21 @@ const consistencyCases = [
     "a stopped row counted as closed",
     `Done: 1 of 1\n\n${statusTable(["stopped (left a branch)"])}`,
     /Write Done: 0 of 1/,
+  ],
+  [
+    "a waiting row counted as done",
+    `Done: 2 of 2\n\n${statusTable(["done", "waiting (your test)"])}`,
+    /Write Done: 1 of 2, 1 waiting for you\./,
+  ],
+  [
+    "a wrong waiting number",
+    `Done: 1 of 2, 2 waiting for you\n\n${statusTable(["done", "waiting (x)"])}`,
+    /1 of 2 done, 1 waiting\)\. Write Done: 1 of 2, 1 waiting for you/,
+  ],
+  [
+    "a waiting row under a released heading",
+    `## Released\n\n${statusTable(["done", "waiting (x)"])}`,
+    /rows 2 are still open/,
   ],
   [
     "open rows under a released heading",
@@ -191,12 +228,20 @@ each(
     const w = quiet({ text });
     const out = parseOut(stop(w));
     assert.equal(out.decision, undefined);
-    assert.match(out.systemMessage, /Checklist consistency:/);
+    assert.match(out.systemMessage, /Checklist counts or rows do not match:/);
     assert.match(out.systemMessage, pattern);
   },
 );
 
 const consistentCases = [
+  [
+    "a waiting count of its own",
+    `Done: 2 of 8, 1 waiting for you\n\n${statusTable(["done", "done", "waiting (x)", "todo", "todo", "todo", "todo", "todo"])}`,
+  ],
+  [
+    "an older Done line that leaves waiting out",
+    `Done: 1 of 2\n\n${statusTable(["done", "waiting (x)"])}`,
+  ],
   [
     "a matching Done count",
     `Done: 4 of 5\n\n${statusTable(["done", "skipped (x, owner)", "replaced (by 7)", "cancelled", "stopped (x)"])}`,
@@ -236,14 +281,15 @@ test("consistency runs on a checklist older than the window", () => {
   assert.match(parseOut(stop(w)).systemMessage, /still open/);
 });
 
-test("a file change and a consistency issue share one block", () => {
+test("an unrecorded step and a consistency issue share one block", () => {
   const w = world({
     text: `Done: 5 of 5\n\n${statusTable(["running"])}`,
   });
+  writeTranscript(w.transcript, [human("go"), ...AGENT]);
   const { decision, reason } = parseOut(stop(w));
   assert.equal(decision, "block");
-  assert.match(reason, /Checklist out of date/);
-  assert.match(reason, /Checklist consistency:/);
+  assert.match(reason, /Checklist not updated/);
+  assert.match(reason, /Checklist counts or rows do not match:/);
 });
 
 test("a 1 MB checklist and transcript stay inside the deadline", () => {

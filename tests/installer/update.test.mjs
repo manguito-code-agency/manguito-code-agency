@@ -675,6 +675,25 @@ describe("the permissions question", () => {
     assert.equal(permissionAsks(recorded), 0);
   });
 
+  test("update in an agent session leaves the question open", async () => {
+    unanswer(world);
+    const recorded = permissionAnswer(true);
+    const result = await world.mca(["update", "--yes"], {
+      fetcher: fetcherFor(),
+      ...recorded,
+      interactive: true,
+      env: {
+        HOME: world.home,
+        MCA_ENGINE_HOME: world.engine,
+        CLAUDE_CODE_SESSION_ID: "x",
+      },
+    });
+    assert.equal(result.code, 0, result.err);
+    assert.equal(permissionAsks(recorded), 0);
+    assert.match(result.out, /permissions are not answered/);
+    assert.equal(world.json(".agents/kit.json").permissions, undefined);
+  });
+
   test("update --yes answers on without asking", async () => {
     unanswer(world);
     const recorded = permissionAnswer(false);
@@ -797,7 +816,7 @@ describe("accept all", () => {
   const lockAt = (root) =>
     JSON.parse(readFileSync(join(root, ".agents", "kit.lock.json"), "utf8"));
 
-  test("an a on updates leaves the offers of the other kind asked", async () => {
+  test("an a on updates covers the offers that follow", async () => {
     await world.mca(["skills", "add", "gestures", "--yes"], {
       fetcher: catalogFiler(),
     });
@@ -808,34 +827,32 @@ describe("accept all", () => {
       files: catalogFiles("v2"),
       heads: { "emilkowalski/skills": SHA_B },
     });
-    const prompt = scriptedPrompt(["a", "n"]);
+    const prompt = scriptedPrompt(["a"]);
     const result = await world.mca(["update"], { fetcher, ...prompt.extra });
     assert.equal(result.code, 0, result.err);
-    assert.equal(prompt.questions.length, 2);
+    assert.equal(prompt.questions.length, 1);
     assert.ok(prompt.questions[0].startsWith("Update "));
-    assert.equal(prompt.questions[1], `${QUESTION} [y/N/a]`);
+    assert.ok(result.out.includes(`${QUESTION} yes (all)`));
     assert.equal(installedAt(SHA_B), 2);
-    assert.equal(world.exists(SKILL_FILE), false);
+    assert.equal(world.exists(SKILL_FILE), true);
   });
 
-  test("an a reaches the next workspace of --all but never the permissions question", async () => {
+  test("an a reaches the next workspace of --all, permissions included", async () => {
     const second = world.addWorkspace("ws2");
     await world.mca([...answered, "--workspace", second]);
     await world.mca(["update", "--all", "--yes"], {
       fetcher: catalogFiler(),
     });
     unanswerAt(second);
-    const prompt = scriptedPrompt(["a", "a"]);
+    const prompt = scriptedPrompt(["a"]);
     const result = await world.mca(["update", "--all"], {
       fetcher: diagramFetcher(),
       ...prompt.extra,
     });
     assert.equal(result.code, 0, result.err);
-    assert.deepEqual(prompt.questions, [
-      "Update diagram-design? [y/N/a]",
-      `${PERMISSIONS_QUESTION} [y/N]`,
-    ]);
+    assert.deepEqual(prompt.questions, ["Update diagram-design? [y/N/a]"]);
     assert.ok(result.out.includes("Update diagram-design? yes (all)"));
+    assert.ok(result.out.includes(`${PERMISSIONS_QUESTION} yes (all)`));
     assert.equal(installedAt(SHA_B), 1);
     const owned = lockAt(second).thirdParty;
     assert.equal(
@@ -845,8 +862,52 @@ describe("accept all", () => {
     assert.equal(
       JSON.parse(readFileSync(join(second, ".agents", "kit.json"), "utf8"))
         .permissions.defaults,
-      "off",
+      "on",
     );
+  });
+
+  test("an a never answers a pinned skill's update", async () => {
+    const sealed = makeWorld();
+    try {
+      const { name, repo, path, license } = catalogEntry("diagram-design");
+      writeExpoApp(sealed.box);
+      const pin = { name, repo, path, license, commit: SHA_B };
+      sealed.box.write(
+        "ws/.agents/kit.json",
+        JSON.stringify({
+          skills: { thirdParty: { entries: [{ ...pin, autoInstall: true }] } },
+        }),
+      );
+      const init = await sealed.mca([...answered, "--trust-kit-json"], {
+        fetcher: catalogFiler(),
+      });
+      assert.equal(init.code, 0, init.err);
+      answerProgramConsent(sealed, "refused");
+      await sealed.mca(["skills", "add", "diagram-design"], {
+        fetcher: catalogFiler(),
+        ...scriptedPrompt(["y"]).extra,
+      });
+      const prompt = scriptedPrompt(["a", "n"]);
+      const result = await sealed.mca(["update"], {
+        fetcher: fakeFetcher({
+          files: catalogFiles("v2"),
+          heads: { [repo]: "c".repeat(40) },
+        }),
+        ...prompt.extra,
+      });
+      assert.equal(result.code, 0, result.err);
+      assert.ok(
+        prompt.questions.some((question) =>
+          /^Update diagram-design .*pinned by kit\.json.*\[y\/N\]$/.test(
+            question,
+          ),
+        ),
+        prompt.questions.join("\n"),
+      );
+      assert.ok(!/Update diagram-design.*yes \(all\)/.test(result.out));
+    } finally {
+      sealed.cleanup();
+    }
   });
 
   test("an a never answers a sealed pin, which stays y/N", async () => {

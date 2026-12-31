@@ -135,7 +135,7 @@ const messageHeredocs = [
   [
     "commit after a skipped sink",
     `${SKIPPED}${commit("fix(kyc): don't")}`,
-    "ask",
+    "pass",
   ],
   ...[
     ["a backtick", earlyClose("fix: tidy `(`")],
@@ -195,9 +195,9 @@ const nestedExpansions = [
     `true # $(\n${PAY}`,
     "deny",
   ],
-  ["unterminated expansion", "echo ${x", "ask"],
-  ["unterminated substitution", "echo $(a", "ask"],
-  ["unterminated backtick", "echo `a", "ask"],
+  ["unterminated expansion", "echo ${x", "pass"],
+  ["unterminated substitution", "echo $(a", "pass"],
+  ["unterminated backtick", "echo `a", "pass"],
   ...[
     `rm -rf $(case a in a) ;; esac) ~`,
     `git push --force $(case a in a) ;; esac) origin main`,
@@ -212,7 +212,7 @@ const nestedExpansions = [
   [
     "case clause in a substitution that is harmless",
     "echo $(case a in a) ;; esac)",
-    "ask",
+    "pass",
   ],
   ["case statement", "case $x in a) echo a ;; esac", "pass"],
   ...[
@@ -1187,6 +1187,31 @@ const NOT_SET_ASIDE = [
   ["a backtick in the target", `ls\n${fed("cat > `pwd`/f")}`],
 ];
 
+const NOTHING_RISKY = new Set([
+  "an unknown target",
+  "a target whose name takes a default",
+  "a target set twice",
+  "a quoted target reference",
+  "a changed search path",
+  "a shift in arithmetic",
+  "an unterminated body",
+  "an operator in a comment",
+  "another program",
+  "two operators on one line",
+  "a group left open",
+  "a group on the same line",
+  "an operator line that continues",
+  "an escaped target reference",
+  "a substitution in the target",
+  "a backtick in the target",
+  "a name written another way: a glob qualifier",
+  "a name written another way: a zsh subscript",
+  "a name written another way: a numeric shell setting",
+  "a python setting: PYTHONPATH in front",
+  "a python setting: PYTHONSTARTUP in front",
+  "a python setting: PYTHONHOME earlier",
+]);
+
 describe("a data body the line reading cannot follow is set aside", () => {
   for (const [name, opening] of DATA_RECEIVERS) {
     test(`${name} passes`, () => {
@@ -1243,8 +1268,8 @@ describe("a data body the line reading cannot follow is set aside", () => {
   const DOTTED = [
     ["a delete", `find ~ -delete\nfoo`, "deny"],
     ["a delete in a substitution", `echo $(${PAY})\nfoo`, "deny"],
-    ["ls", "ls", "ask"],
-    ["git add", "git add", "ask"],
+    ["ls", "ls", "pass"],
+    ["git add", "git add", "pass"],
   ];
   for (const [name, opening, expected] of DOTTED) {
     test(`a long run of dots after ${name} is ${expected} and fast`, () => {
@@ -1325,6 +1350,13 @@ describe("a data body the line reading cannot follow is set aside", () => {
   });
 
   for (const [name, command] of [...NOT_SET_ASIDE, ...stillAsked(ws)]) {
+    if (NOTHING_RISKY.has(name)) {
+      test(`${name} passes until it names something risky`, () => {
+        assert.equal(shell(command), "pass");
+        assert.equal(shell(`${command}\necho rm`), "ask");
+      });
+      continue;
+    }
     test(`${name} still asks`, () => {
       assert.equal(shell(command), "ask");
     });

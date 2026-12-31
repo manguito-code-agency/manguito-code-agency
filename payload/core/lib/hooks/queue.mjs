@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const STALE_MS = 24 * 60 * 60 * 1000;
+const CHECKLIST_SUFFIX = ".checklist.jsonl";
+const CHECKLIST_STALE_MS = 10 * STALE_MS;
 const WARNING_SUFFIX = ".warn";
 const STATE_SUFFIX = ".state.json";
 const CLAIM_SUFFIX = ".claimed";
@@ -92,11 +94,15 @@ export function pruneStale(dir, now = Date.now()) {
     const owned =
       name.endsWith(WARNING_SUFFIX) ||
       name.endsWith(STATE_SUFFIX) ||
-      name.endsWith(CLAIM_SUFFIX);
+      name.endsWith(CLAIM_SUFFIX) ||
+      name.endsWith(CHECKLIST_SUFFIX);
     if (!owned) continue;
+    const limit = name.endsWith(CHECKLIST_SUFFIX)
+      ? CHECKLIST_STALE_MS
+      : STALE_MS;
     try {
       const path = join(dir, name);
-      if (now - statSync(path).mtimeMs > STALE_MS) unlinkSync(path);
+      if (now - statSync(path).mtimeMs > limit) unlinkSync(path);
     } catch {
       continue;
     }

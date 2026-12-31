@@ -8,7 +8,9 @@ import {
   withBrowser,
 } from "../report/browsers.mjs";
 import { BrowserError, openPage } from "../report/cdp.mjs";
+import { serveLocalPage } from "./local.mjs";
 import { metrics } from "./sizes.mjs";
+import { applyStates } from "./states.mjs";
 import { allowsRequest } from "./target.mjs";
 
 const FORMATS = [
@@ -28,30 +30,40 @@ const FORMATS = [
   },
 ];
 
+export const CAPTURE_TIMINGS = {
+  ...TIMINGS,
+  runMs: 60_000,
+  idleMs: 8000,
+  settleMs: 2000,
+  stateMs: 500,
+};
+
+const LOOPBACK_BYPASS = "localhost;127.0.0.0/8;[::1]";
+
 const [, DEAD_PROXY] = OFFLINE_ARGUMENTS;
 const HIDE_SCROLLBARS = "--hide-scrollbars";
 const BLOCKED_NAVIGATION = /Page\.navigate: net::ERR_BLOCKED_BY_CLIENT/;
 
-export function loopbackArguments(hostname) {
+export function loopbackArguments(hostname, bypass = LOOPBACK_BYPASS) {
   const bare = hostname.replace(/^\[|\]$/g, "");
   const names = [...new Set(["localhost", "127.0.0.1", "::1", bare])];
   const excluded = names.map((name) => `EXCLUDE ${name}`).join(", ");
   return [
     `--host-resolver-rules=MAP * ~NOTFOUND, ${excluded}`,
     DEAD_PROXY,
-    "--proxy-bypass-list=<-loopback>;localhost;127.0.0.0/8;[::1]",
+    `--proxy-bypass-list=<-loopback>;${bypass}`,
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--disable-quic",
   ];
 }
 
-function browserFlags({ url, allowNetwork }) {
+function browserFlags({ url, allowNetwork, bypass }) {
   if (url === null) {
     const offline = allowNetwork ? [] : OFFLINE_ARGUMENTS;
     return [...offline, SCRIPTS_OFF_ARGUMENT, HIDE_SCROLLBARS];
   }
-  const closed = allowNetwork ? [] : loopbackArguments(url.hostname);
+  const closed = allowNetwork ? [] : loopbackArguments(url.hostname, bypass);
   return [...closed, HIDE_SCROLLBARS];
 }
 
@@ -61,13 +73,13 @@ function pageOptions({ url, allowNetwork }) {
   return { scripts };
 }
 
-function watch(client, { guarded }) {
+function watch(client, { guarded, allows }) {
   const reply = (method, params, sessionId) => {
     client.send(method, params, sessionId).catch(() => {});
   };
   const events = {
     "Fetch.requestPaused": ({ requestId, request }, sessionId) => {
-      if (!guarded || allowsRequest(request.url)) {
+      if (!guarded || allows(request.url)) {
         reply("Fetch.continueRequest", { requestId }, sessionId);
         return;
       }
@@ -94,10 +106,10 @@ async function navigate(page, address, timings) {
   }
 }
 
-async function assertStayed(page) {
+async function assertStayed(page, allows) {
   const { frameTree } = await page.send("Page.getFrameTree");
   const { url, unreachableUrl } = frameTree.frame;
-  if (unreachableUrl === undefined && allowsRequest(url)) return;
+  if (unreachableUrl === undefined && allows(url)) return;
   throw new BrowserError(
     "blocked",
     "capture blocked: the page left loopback or failed to load",
@@ -121,25 +133,30 @@ async function screenshot(page) {
   throw new BrowserError("bad-image", "browser returned no WebP or JPEG image");
 }
 
-async function shoot(client, { target, address, size, scheme, timings }) {
-  const { url } = target;
+async function shoot(client, options) {
+  const { target, address, size, scheme, states, timings } = options;
+  const { url, headers, allows = allowsRequest } = target;
   const page = await openPage(client, pageOptions(target));
   if (url !== null) {
     await page.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+  }
+  if (headers !== undefined) {
+    await page.send("Network.setExtraHTTPHeaders", { headers });
   }
   await page.send("Emulation.setDeviceMetricsOverride", metrics(size));
   await page.send("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-color-scheme", value: scheme }],
   });
   const idle = await navigate(page, address, timings);
-  if (url !== null) await assertStayed(page);
+  await applyStates(client, page, states, timings.stateMs);
+  if (url !== null) await assertStayed(page, allows);
   const image = await screenshot(page);
   return { size, idle, blocked: page.blocked(), ...image };
 }
 
-export async function captureSizes(
+async function shootSizes(
   target,
-  { sizes, scheme, timings = TIMINGS, ...browser },
+  { sizes, scheme, states = {}, timings = CAPTURE_TIMINGS, ...browser },
 ) {
   const flags = browserFlags(target);
   return withBrowser(
@@ -149,17 +166,34 @@ export async function captureSizes(
       if (target.url === null) {
         const copy = join(folder, "page.html");
         writeFileSync(copy, target.source);
-        address = pathToFileURL(copy).href;
+        address = `${pathToFileURL(copy).href}${target.hash ?? ""}`;
       } else {
+        const { allows = allowsRequest, allowNetwork } = target;
         await client.send("Browser.setDownloadBehavior", { behavior: "deny" });
-        watch(client, { guarded: !target.allowNetwork });
+        watch(client, { guarded: !allowNetwork, allows });
       }
       const shots = [];
       for (const size of sizes) {
-        const options = { target, address, size, scheme, timings };
+        const options = { target, address, size, scheme, states, timings };
         shots.push(await shoot(client, options));
       }
       return shots;
     },
   );
+}
+
+export async function captureSizes(target, options) {
+  if (target.local === undefined) return shootSizes(target, options);
+  const { close, url, missing, ...server } = await serveLocalPage(target.local);
+  url.hash = target.hash;
+  try {
+    return await shootSizes({ ...server, url, allowNetwork: false }, options);
+  } finally {
+    close();
+    if (missing.size > 0) {
+      options.warn?.(
+        `${missing.size} style file(s) not found or not served, so the page may be unstyled: ${[...missing].join(", ")}`,
+      );
+    }
+  }
 }

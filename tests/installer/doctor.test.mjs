@@ -72,10 +72,10 @@ test("status summarizes engine, version, harnesses, connectors, links and skills
   assert.equal(result.code, 0);
   assert.match(result.out, new RegExp(`Engine: ${escapeRegExp(world.engine)}`));
   assert.match(result.out, /\(up to date\)/);
-  assert.match(result.out, /Harnesses enabled: claude, antigravity/);
+  assert.match(result.out, /Apps: claude, antigravity/);
   assert.match(result.out, /Connectors: chrome-devtools: off/);
-  assert.match(result.out, /Links and copies: 65/);
-  assert.match(result.out, /Third-party skills: none/);
+  assert.match(result.out, /Links and copies: 69/);
+  assert.match(result.out, /Extra skills: none/);
   assert.match(result.out, /Registered: yes/);
 });
 
@@ -236,7 +236,7 @@ test("MCA-57: a copy-mode workspace on a custom engine warns that hooks run guar
   assert.equal(result.check("hook-trust").status, "WARN");
   assert.match(
     result.check("hook-trust").line,
-    /hooks run guard-only here; set MCA_ENGINE_HOME in your harness's environment/,
+    /hooks run guard-only here; set MCA_ENGINE_HOME where your app starts/,
   );
 });
 
@@ -248,7 +248,10 @@ test("MCA-57: init --copy with a non-default engine warns before applying", asyn
     "--copy",
     "--dry-run",
   ]);
-  assert.match(result.out, /Warning: copy mode with a non-default engine/);
+  assert.match(
+    result.out,
+    /Warning: with copies and a custom kit folder, only the guard runs/,
+  );
 });
 
 function editKit(edit) {
@@ -316,7 +319,7 @@ const antigravityCases = [
     },
     "antigravity-tools",
     "OK",
-    /known/,
+    /recognised/,
   ],
 ];
 
@@ -566,7 +569,7 @@ const PERMISSION_STATES = [
     "a repo found after the rules were written",
     () => writePnpmRepo(world, "alpha", { lint: "eslint ." }),
     "WARN",
-    /kit allow rule\(s\) are not in \.claude\/settings\.json yet; run mca update/,
+    /kit allow rules? (is|are) not in \.claude\/settings\.json yet; run mca update/,
   ],
 ];
 

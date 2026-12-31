@@ -15,6 +15,7 @@ export function screenTerminal({
   keys = [ENTER],
   lists = [],
   replies = [],
+  pick,
   reply,
   columns = 100,
   rows = 40,
@@ -40,14 +41,17 @@ export function screenTerminal({
   output.write = (text) => {
     if (opening) {
       opening = false;
-      screens.push(clean(text));
+      const screen = clean(text);
+      const listed = lists[screens.length] ?? keys;
+      if (pick) send((pick(screen) ?? listed).join(""));
+      screens.push(screen);
       log.push("screen");
     }
     const shown = clean(text);
     if (shown.startsWith("Press any key")) send("xq");
     if (text === HIDE_CURSOR) {
       opening = true;
-      send((lists[screens.length] ?? keys).join(""));
+      if (!pick) send((lists[screens.length] ?? keys).join(""));
     } else if (shown.length > 2 && shown.endsWith(" ")) {
       const question = shown.trimEnd();
       send(`${answer(question)}\r`);

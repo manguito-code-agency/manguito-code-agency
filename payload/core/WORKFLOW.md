@@ -1,6 +1,6 @@
 # Workflow
 
-The full loop behind the short rule in `AGENTS.md`. The user gives requirements; the main session is the lead. The lead plans, delegates, integrates and reports. It does not do specialist work inline, but it may answer a quick lookup or read a config itself instead of paying for an agent.
+The full loop behind the short rule in `AGENTS.md`. The user gives requirements; the main session is the lead. The lead plans, delegates, integrates and reports. It does not do specialist work inline, but it may answer a quick lookup or read a config itself instead of paying for an agent. It also makes look-only tweaks itself (`mca-tweak`).
 
 ## 1. Understand
 
@@ -25,8 +25,9 @@ The full loop behind the short rule in `AGENTS.md`. The user gives requirements;
 ## 3. Build
 
 - Each step goes to the role it names, in a fresh agent with a self-contained brief: requirement, repo, paths, patterns to match, plan path, zero comments, no commit.
+- A look-only tweak is not a step: the lead makes it itself, with no builder (`mca-tweak`).
 - `/mca-build <plan> <step>` takes one approved step through build, review and gate, and stops at the owner's test.
-- Default is one builder at a time. With `rules.workflow.lanes` on, independent steps run in lanes (below).
+- Default is one builder at a time; several only through `mca-swarm-it`, each with its own files. With `rules.workflow.lanes` on, independent steps run in lanes (below).
 - Builders run related tests only. Never resume an agent idle for 5+ minutes; start a new one.
 - Work stays in the task branch of the main checkout. No commit, push or PR until the owner asks.
 
@@ -53,6 +54,8 @@ The kit does not trust a lane's `.git`: `list`, `land`, `drop` and `gate comment
 5. Round 2: the reviewer confirms each ID and reads only the fix diff. No round 3 without the owner.
 6. `qa-engineer` runs the repo's full gate once. UI-only changes may skip this step.
 7. Reply `Ready for manual testing` only when every gate is green, no 🔴 is open and any required security pass says PASS.
+
+Small look-only changes skip steps 2 to 5 one by one: they gather in the working tree and get one review of the whole difference, before the commit or when the owner says the look is final. Extra reviewers look only at what changed since their last look. `node .agents/core/bin/mca.mjs reviewed start|record|check <repo>` keeps what was reviewed (see `mca-review`); a commit or ship runs the missing review first, unless the owner says to go without one, and the report then says so.
 
 `/mca-security` runs the security pass on the current change by itself. `/mca-fix [<ID>…]` runs steps 4 and 5 on open findings.
 

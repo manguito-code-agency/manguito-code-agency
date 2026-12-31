@@ -74,9 +74,9 @@ describe("a long write under a drive home", () => {
     ["a braced home", heredoc('cat > "${HOME}/f"'), "pass"],
     ["a bare home", heredoc("cat > $HOME/f"), "pass"],
     ["a home value", `D=$HOME/notes\n${heredoc('cat > "$D/f"')}`, "pass"],
-    ["an unset variable", heredoc('cat > "$D/f"'), "ask"],
-    ["a previous folder", heredoc('cat > "$OLDPWD/f"'), "ask"],
-    ["a home assignment", `HOME=/x\n${heredoc('cat > "$HOME/f"')}`, "ask"],
+    ["an unset variable", heredoc('cat > "$D/f"'), "pass"],
+    ["a previous folder", heredoc('cat > "$OLDPWD/f"'), "pass"],
+    ["a home assignment", `HOME=/x\n${heredoc('cat > "$HOME/f"')}`, "pass"],
     [
       "a hard reset after",
       `${heredoc('cat > "$HOME/f"')}git reset --hard`,

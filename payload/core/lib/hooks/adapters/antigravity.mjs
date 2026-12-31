@@ -77,6 +77,7 @@ export function normalize(stdin) {
   event.cwd = text(payload.cwd) || text(workspaces[0]);
   event.workspaceRoots = workspaces.map(text).filter(Boolean);
   event.transcriptPath = text(payload.transcriptPath);
+  event.parentSessionId = text(payload.parentConversationId);
   event.continuation = payload.continuationActive === true;
   event.subagent = Boolean(
     payload.parentConversationId || payload.agentId || payload.agent_id,

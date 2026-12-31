@@ -29,6 +29,7 @@ import { locateBlock } from "./md-block.mjs";
 import { parseJsonObject } from "./json-merge.mjs";
 import { permissionLines, rulesFor } from "./permissions.mjs";
 import { migrateKitConfig } from "./kit-migrate.mjs";
+import { counted } from "../output/text-width.mjs";
 import {
   claudeAllowPath,
   claudeSettingsRel,
@@ -38,7 +39,7 @@ import { planSync } from "../../payload/core/lib/compiler/sync.mjs";
 import { compilePlugins } from "../../payload/core/lib/plugins/compile.mjs";
 
 export const ROTATION_PLAN_LINE =
-  "Applying this replaces the engine's lock key and clears its workspace list; each workspace needs mca init once.";
+  "Going on replaces the key that signs install records and clears the workspace list; each workspace needs mca init once.";
 
 function describeFile(entry) {
   if (entry.skip) {
@@ -267,7 +268,7 @@ export function formatPlan(plan) {
   const repoText =
     plan.repos.length === 0
       ? "no child repos"
-      : `${plan.repos.length} child repos: ${plan.repos.join(", ")}`;
+      : `${counted(plan.repos.length, "child repo")}: ${plan.repos.join(", ")}`;
   const harnessText = Object.entries(plan.harnesses)
     .map(
       ([id, info]) =>
@@ -276,7 +277,7 @@ export function formatPlan(plan) {
     .join("; ");
   const lines = [
     `Workspace: ${plan.workspace} (${repoText})`,
-    `Harnesses: ${harnessText}`,
+    `Apps: ${harnessText}`,
   ];
   if (plan.unsupported.length > 0) {
     lines.push(`Not supported in v1: ${plan.unsupported.join(", ")}`);
@@ -286,7 +287,7 @@ export function formatPlan(plan) {
   );
   if (plan.engine.unvouched.length > 0) {
     lines.push(
-      `Versions in the engine not vouched by this release: ${plan.engine.unvouched.join(", ")} (moved out of versions/ into quarantine/)`,
+      `Versions this release cannot verify: ${plan.engine.unvouched.join(", ")} (moved from versions/ to quarantine/)`,
       ROTATION_PLAN_LINE,
     );
   }
@@ -300,7 +301,7 @@ export function formatPlan(plan) {
   lines.push(...plan.permissionLines);
   lines.push(...formatSurface(plan.surface));
   if (plan.thirdParty.length > 0) {
-    lines.push("Third-party skills to install:");
+    lines.push("Extra skills to install:");
     for (const skill of plan.thirdParty) {
       lines.push(
         `  ${skill.name}  ${skill.repo}@${skill.commit.slice(0, 8)}  ${skill.license}`,

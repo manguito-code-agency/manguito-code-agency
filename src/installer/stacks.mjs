@@ -47,6 +47,9 @@ function validateGroup(group) {
   if (typeof group?.id !== "string" || typeof group.when !== "string") {
     throw invalid("every group needs an id and a when");
   }
+  if (group.when === "plugin-installed" && typeof group.plugin !== "string") {
+    throw invalid(`group ${group.id} needs a plugin`);
+  }
   if (group.rules !== undefined && !isStringList(group.rules)) {
     throw invalid(`group ${group.id} rules must be strings`);
   }

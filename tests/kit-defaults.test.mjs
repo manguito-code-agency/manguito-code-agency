@@ -26,6 +26,7 @@ const valueCases = [
   ["hard ceiling", kit.budget.hardCeilingBytes, 20000],
   ["react standards off", kit.rules.codingStandards.react, false],
   ["lanes off", kit.rules.workflow.lanes, false],
+  ["agents at once in a swarm", kit.rules.workflow.maxAgents, 4],
   ["reply shape on", kit.replyShape.enabled, true],
   ["stale chat idle", kit.gates.staleChat.idleMinutes, 60],
   ["stale chat tokens", kit.gates.staleChat.minTokens, 150000],

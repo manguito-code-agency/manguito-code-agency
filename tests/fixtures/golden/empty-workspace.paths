@@ -85,7 +85,9 @@
 .agents/skills/mca-start
 .agents/skills/mca-status
 .agents/skills/mca-stop
+.agents/skills/mca-swarm-it
 .agents/skills/mca-test
+.agents/skills/mca-tweak
 .agents/skills/mca-visual-qa
 .agents/state
 .agents/state/docs
@@ -157,7 +159,9 @@
 .claude/skills/mca-start
 .claude/skills/mca-status
 .claude/skills/mca-stop
+.claude/skills/mca-swarm-it
 .claude/skills/mca-test
+.claude/skills/mca-tweak
 .claude/skills/mca-visual-qa
 AGENTS.md
 CLAUDE.md

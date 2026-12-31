@@ -11,12 +11,14 @@ The main session is the lead: it plans, delegates, integrates and reports. Speci
 
 <!-- /if -->
 
-- Build with the role each step names, one builder at a time.
+- Build with the role each step names, one builder at a time; several only through `mca-swarm-it`, each with its own files.
 - Review loop: at most two rounds. Round 2 only checks the round-1 findings by ID.
 - Done = the repo's own gate passes and the change was reviewed.
 
+- Match the owner's words, in any language, however loose or misspelled, to the MCA skill or command that does it and run it. Never tell them to type a command. When truly unclear, ask one yes or no question.
 - Stay in the plan's scope. Unrelated issues are listed in the report, never fixed.
 - Plan first for anything beyond a trivial edit. Approval is the owner's own answer, never another agent's. When a plan is ready, ask at once in the harness question tool (one tab per open question, then Approve / Revise / Not yet; see `mca-plan`); a skipped or timed-out question is Not yet.
+- Look-only tweaks (size, spacing, colour, agreed wording) are the exception: make them yourself (`mca-tweak`), with one review per batch, before the commit or once the look is final.
 - Briefs are self-contained: requirement, target repo, paths, plan path, zero-comments reminder. Agents start cold.
 - Scope added mid-task goes to a new agent with a complete brief.
 - Never pass `model` or `effort` when starting an agent; the role file decides. Only the owner overrides.

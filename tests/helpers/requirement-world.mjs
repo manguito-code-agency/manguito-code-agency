@@ -47,17 +47,38 @@ export const plugin = (requires, extra) => ({
   ...extra,
 });
 
+const picked = ({ rows, current }, reply) => {
+  if (reply === "") return current ?? rows[0].value;
+  const row = rows.find(
+    (item) => item.value === reply || item.aliases?.includes(reply),
+  );
+  return row?.value ?? null;
+};
+
 export function scriptedUi(replies) {
   const said = [];
   const asked = [];
+  const shown = [];
+  const kept = {};
+  const answer = (question) => {
+    asked.push(question);
+    const next = replies.shift() ?? "";
+    return typeof next === "function" ? next() : next;
+  };
   return {
     said,
     asked,
+    shown,
+    stored: kept,
     out: (line) => said.push(line),
-    ask: async (question) => {
-      asked.push(question);
-      const next = replies.shift() ?? "";
-      return typeof next === "function" ? next() : next;
+    ask: async (question) => answer(question),
+    select: async (question) => {
+      shown.push(question);
+      return picked(question, answer(question.title));
+    },
+    kept: (name) => ({ ...kept[name] }),
+    keep: (name, values) => {
+      kept[name] = { ...kept[name], ...values };
     },
   };
 }

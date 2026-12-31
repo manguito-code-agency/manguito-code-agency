@@ -97,6 +97,8 @@ const HANDLERS = {
   rename: renaming,
 };
 
+export const CMD_COMMANDS = Object.keys(HANDLERS);
+
 function switchRemainder(arg) {
   let at = 0;
   while (arg[at] === "/") {

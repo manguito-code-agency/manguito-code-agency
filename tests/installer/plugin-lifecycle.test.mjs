@@ -148,7 +148,7 @@ describe("plugin lifecycle", posixOnly("tools"), () => {
     test("--yes applies an update that changes nothing to review", async () => {
       publish("0.2.0");
       const result = await ok(UPDATE);
-      assert.match(result.out, /Updated 1 plugin\(s\)\./);
+      assert.match(result.out, /Updated 1 plugin\./);
       assert.equal(installedVersion(), "0.2.0");
     });
 
@@ -160,7 +160,7 @@ describe("plugin lifecycle", posixOnly("tools"), () => {
       test(`--yes keeps the plugin when its ${name} changed`, async () => {
         publish("0.2.0", extra);
         const result = await ok(UPDATE);
-        assert.match(result.out, /Skipped alpha:/);
+        assert.match(result.out, /Kept alpha as it is:/);
         assert.equal(installedVersion(), "0.1.0");
       });
     }

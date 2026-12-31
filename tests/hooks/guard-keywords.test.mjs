@@ -399,10 +399,14 @@ describe("spawned hook", () => {
     ["a function around a home delete", "f(){ rm -rf ~; }; f", "deny"],
     ["a case around a home delete", "case x in x) rm -rf ~;; esac", "deny"],
     ["many braces", stacked("{ ", "rm -rf ~"), "ask"],
-    ["many ifs", stacked("if true; then ", "echo"), "ask"],
+    ["many ifs", stacked("if true; then ", "echo rm"), "ask"],
     ["many function openers", stacked("f(){ ", ""), "ask"],
-    ["many for braces", stacked("for x in { ", ""), "ask"],
-    ["many loops that move", stacked("while true; do cd a; ", "done"), "ask"],
+    ["many for braces", stacked("for x in { ", "echo rm"), "ask"],
+    [
+      "many loops that move",
+      stacked("while true; do cd a; ", "echo rm; done"),
+      "ask",
+    ],
   ];
   spawnedCases(world, SPAWNED);
 });

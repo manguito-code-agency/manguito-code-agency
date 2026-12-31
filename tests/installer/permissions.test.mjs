@@ -44,6 +44,8 @@ test("a workspace with no stacks gets only the kit and search rules", () => {
     "Bash(node .agents/core/bin/mca.mjs report check *)",
     "Bash(node .agents/core/bin/mca.mjs git check *)",
     "Bash(node .agents/core/bin/mca.mjs asked *)",
+    "Bash(node .agents/core/bin/mca.mjs reviewed *)",
+    "Bash(node .agents/core/bin/mca.mjs swarm *)",
     "Bash(node .agents/core/bin/mca.mjs consent impeccable)",
     "Bash(node .agents/core/bin/mca.mjs consent design-taste-frontend)",
     "WebSearch",
@@ -204,12 +206,12 @@ const FORMS = {
   linux: {
     lint: "command(pnpm run lint)",
     kit: "command(node .agents",
-    added: 7,
+    added: 9,
   },
   win32: {
     lint: "command(regex:pnpm run lint( .*)?)",
     kit: "command(regex:node \\.agents",
-    added: 13,
+    added: 17,
   },
 };
 
@@ -351,7 +353,7 @@ test("a folder kit.json that sets permissions on is a trust review", async () =>
   const refused = await world.mca(quiet);
   assert.equal(refused.code, 1);
   assert.match(refused.err, /KIT_JSON_UNTRUSTED/);
-  assert.match(refused.out, /\[weakens a gate\] permissions\.defaults = "on"/);
+  assert.match(refused.out, /\[weakens a check\] permissions\.defaults = "on"/);
   assert.equal(world.exists(".agents/kit.lock.json"), false);
   const trusted = await world.mca([...quiet, "--trust-kit-json"]);
   assert.equal(trusted.code, 0, trusted.err);
@@ -532,11 +534,49 @@ test("mca permissions on without a terminal exits 2 and writes nothing", async (
     interactive: false,
   });
   assert.equal(result.code, 2);
-  assert.match(result.err, /run mca permissions on in your own terminal/);
+  assert.match(
+    result.err,
+    /mca permissions on needs a person at the keyboard: run it in your own terminal/,
+  );
   assert.equal(world.json(".agents/kit.json").permissions.defaults, "off");
   const off = await world.mca(["permissions", "off"], { interactive: false });
   assert.equal(off.code, 0, off.err);
 });
+
+test("mca permissions on in an agent session exits 2 and writes nothing", async () => {
+  await world.mca([...quiet, "--permissions", "off"]);
+  const result = await world.mca(["permissions", "on"], {
+    env: {
+      HOME: world.home,
+      MCA_ENGINE_HOME: world.engine,
+      CLAUDE_CODE_SESSION_ID: "x",
+    },
+  });
+  assert.equal(result.code, 2);
+  assert.match(result.err, /needs a person at the keyboard: this session/);
+  assert.equal(world.json(".agents/kit.json").permissions.defaults, "off");
+});
+
+for (const [name, argv, code, stored] of [
+  ["--yes leaves the question open", ["--yes"], 0, undefined],
+  ["--permissions on is refused", ["--yes", "--permissions", "on"], 2, null],
+]) {
+  test(`init in an agent session with a terminal: ${name}`, async () => {
+    const result = await world.mca(["init", "--no-third-party", ...argv], {
+      interactive: true,
+      env: {
+        HOME: world.home,
+        MCA_ENGINE_HOME: world.engine,
+        CLAUDE_CODE_SESSION_ID: "x",
+      },
+    });
+    assert.equal(result.code, code, result.err);
+    const kit = world.exists(".agents/kit.json")
+      ? world.json(".agents/kit.json").permissions?.defaults
+      : null;
+    assert.equal(kit, stored);
+  });
+}
 
 const USAGE_ROWS = [
   [["permissions", "maybe"], /Usage: mca permissions/],

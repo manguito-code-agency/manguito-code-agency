@@ -1,6 +1,20 @@
+import { isAbsolute, join } from "node:path";
 import { foldCase } from "./paths.mjs";
 
-const KIT_FOLDERS = [".agents", ".claude"];
+export const KIT_FOLDERS = [".agents", ".claude"];
+export const KIT_RECORDS = [
+  ".agents/kit.json",
+  ".agents/kit.lock.json",
+  ".agents/hooks.json",
+];
+export const CONNECTOR_FILES = [".mcp.json", ".agents/mcp_config.json"];
+export const ENGINE_FILES = ["engine.json", "workspaces.json"];
+export const KIT_SCRIPTS = ["mca.mjs", "agency.mjs"];
+export const KIT_CLI_NAMES = new Set(KIT_SCRIPTS);
+export const KIT_COMMANDS = ["mca", "mca-kit"];
+export const KIT_PROGRAMS = new Set([...KIT_COMMANDS, ...KIT_SCRIPTS]);
+export const LAUNCHER_MARK = "mca launcher (manguito-code-agency)";
+const LAUNCHER_STATE = ".path-command.json";
 const KIT_ROOTS = [...KIT_FOLDERS, "kit.json", "hooks.json", "core"];
 const GLOB_CHARS = /[*?[]/;
 const ABSOLUTE = /^(?:[/\\]|[A-Za-z]:)/;
@@ -164,4 +178,24 @@ export function namesKitItem(path) {
     matchesAny(parts[0], KIT_ROOTS) ||
     parts.some((part) => matchesAny(part, KIT_FOLDERS))
   );
+}
+
+function appData(env, homedir, variable, leaf) {
+  const set = env[variable] ?? "";
+  return isAbsolute(set) ? set : join(homedir, "AppData", leaf);
+}
+
+export function launcherPlaces({ env, homedir, platform = process.platform }) {
+  const windows = platform === "win32";
+  const bin = windows
+    ? join(appData(env, homedir, "LOCALAPPDATA", "Local"), "mca", "bin")
+    : join(homedir, ".local", "bin");
+  const state = windows
+    ? join(appData(env, homedir, "APPDATA", "Roaming"), "mca")
+    : join(homedir, ".config", "mca");
+  const files = KIT_COMMANDS.flatMap((name) => [name, `${name}.cmd`]);
+  return [
+    ...files.map((name) => ({ folder: bin, name, marked: true })),
+    { folder: state, name: LAUNCHER_STATE, marked: false },
+  ];
 }

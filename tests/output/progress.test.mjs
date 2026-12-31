@@ -163,6 +163,35 @@ describe("TTY", () => {
   });
 });
 
+describe("for a person", () => {
+  const rows = [
+    ["a quick step is written once", {}, 0, ["… ⠋", "\b✓\n"]],
+    ["ticks redraw the glyph only", {}, 2, ["… ⠋", "\b⠙", "\b⠹", "\b✓\n"]],
+    ["a cleared step leaves nothing", { transient: true }, 0, ["… ⠋", ""]],
+  ];
+  for (const [name, style, ticks, tails] of rows) {
+    test(name, async () => {
+      const { progress, writes, timers } = setup({ env: plain });
+      progress.style({ append: true, ...style });
+      await progress.step("A", () => {
+        for (let at = 0; at < ticks; at += 1) timers.tick();
+      });
+      const [first, ...rest] = tails;
+      assert.deepEqual(writes, [
+        `${CLEAR}[1/1] A${first}`,
+        ...rest.map((tail) => tail || CLEAR),
+      ]);
+    });
+  }
+
+  test("MCA_PLAIN prints one line and starts no timer", async () => {
+    const { progress, writes, timers } = setup({ env: { MCA_PLAIN: "1" } });
+    await progress.step("A", () => {});
+    assert.deepEqual(writes, ["[1/1] A...\n"]);
+    assert.equal(timers.handles.length, 0);
+  });
+});
+
 describe("ASCII glyphs", () => {
   const legacy = { env: plain, platform: "win32" };
 

@@ -29,6 +29,8 @@ import {
   claudeDenyPath,
   claudeSettingsRel,
 } from "../../payload/core/lib/compiler/settings/claude.mjs";
+import { counted } from "../output/text-width.mjs";
+import { inOrganization } from "../../payload/core/lib/plugins/install.mjs";
 
 export const PERMISSIONS_UNANSWERED_NOTE =
   "Note: permissions are not answered in this workspace; run mca permissions on in your own terminal, or mca permissions off.";
@@ -50,7 +52,21 @@ const WHEN = {
     repos.some((repo) => repo.packageManager !== null),
   "ecosystem-marker": (repos) =>
     repos.some((repo) => repo.ecosystems.length > 0),
+  "plugin-installed": (repos, group, plugins) => plugins.has(group.plugin),
 };
+
+const PLUGIN_WHEN = "plugin-installed";
+
+const trustedNames = (records) =>
+  new Set(records.filter(inOrganization).map((record) => record.name));
+
+export function pluginRules(catalog, names, platform = process.platform) {
+  return catalog.groups
+    .filter(
+      (group) => group.when === PLUGIN_WHEN && names.includes(group.plugin),
+    )
+    .flatMap((group) => wrapRules(catalog, group.rules ?? [], platform));
+}
 
 function unsafeRule(rule) {
   return new InstallerError(
@@ -172,13 +188,15 @@ export function analyzeWorkspace({
   workspace,
   payloadRoot,
   platform = process.platform,
+  plugins = [],
 }) {
+  const installed = trustedNames(plugins);
   const catalog = readPermissionsCatalog(payloadRoot);
   const repos = detectWorkspaceStacks(workspace, catalog);
   const plan = scriptPlan(catalog, repos);
   const groups = [];
   for (const group of catalog.groups) {
-    if (!WHEN[group.when]?.(repos)) continue;
+    if (!WHEN[group.when]?.(repos, group, installed)) continue;
     const bash = [...new Set(groupRules(group, catalog, repos, plan))];
     const tools = group.tools ?? [];
     if (bash.length + tools.length === 0) continue;
@@ -187,6 +205,7 @@ export function analyzeWorkspace({
     }
     groups.push({
       id: group.id,
+      plugin: group.plugin,
       bash,
       tools,
       items: [...tools, ...wrapRules(catalog, bash, platform)],
@@ -315,7 +334,78 @@ export function syncAllowRules(session, { platform } = {}) {
   const state = permissionsSetting(effectiveKit(ws, payloadRoot));
   if (state === null) return null;
   if (state === "off") return [];
-  return analyzeWorkspace({ workspace: ws, payloadRoot, platform }).items;
+  const analysis = analyzeSession(session, platform);
+  noteNewPluginRules(session, analysis);
+  return analysis.items;
+}
+
+function analyzeSession(session, platform) {
+  return analyzeWorkspace({
+    workspace: session.ws,
+    payloadRoot: session.payloadRoot,
+    platform,
+    plugins: session.manifest.pluginList(),
+  });
+}
+
+const heldAllow = (entry) => entry?.items?.[claudeAllowPath] ?? [];
+
+function noteNewPluginRules(session, analysis) {
+  if (!claudeEnabled(effectiveKit(session.ws, session.payloadRoot))) return;
+  const entry = session.manifest.get(claudeSettingsRel);
+  const known = [
+    ...heldAllow(entry),
+    ...(entry?.declined?.[claudeAllowPath] ?? []),
+  ];
+  for (const group of analysis.groups.filter(({ plugin }) => plugin)) {
+    if (group.items.every((rule) => known.includes(rule))) continue;
+    session.report.notices.push(`${group.plugin}: ${PLUGIN_ALLOW_NOTE}.`);
+  }
+}
+
+const claudeEnabled = (kit) => kit.harnesses?.claude?.enabled === true;
+
+export const PLUGIN_ALLOW_NOTE = "its viewing commands run without asking";
+
+export function pluginRunsUnasked(catalog, name) {
+  return catalog.groups.some(
+    (group) => group.when === PLUGIN_WHEN && group.plugin === name,
+  );
+}
+
+export function followPluginRules(session, { platform } = {}) {
+  const kit = effectiveKit(session.ws, session.payloadRoot);
+  if (permissionsSetting(kit) !== "on") return;
+  if (!isSealed(session.ws, session.manifest.inputs)) return;
+  const catalog = readPermissionsCatalog(session.payloadRoot);
+  const names = catalog.groups.flatMap((group) => group.plugin ?? []);
+  const every = pluginRules(catalog, names, platform);
+  const installed = [...trustedNames(session.manifest.pluginList())];
+  const held = heldAllow(session.manifest.get(claudeSettingsRel));
+  session.options = {
+    ...session.options,
+    allowRules: [
+      ...held.filter((rule) => !every.includes(rule)),
+      ...pluginRules(catalog, installed, platform),
+    ],
+  };
+}
+
+export function dropPluginRules(session, name, { platform } = {}) {
+  const catalog = readPermissionsCatalog(session.payloadRoot);
+  const every = pluginRules(catalog, [name], platform);
+  const entry = session.manifest.get(claudeSettingsRel);
+  const rules = heldAllow(entry).filter((rule) => every.includes(rule));
+  if (rules.length === 0) return;
+  const file = `${session.ws}/${claudeSettingsRel}`;
+  const text = readRegularFile(file, SETTINGS_MAX_BYTES);
+  const gone = { [claudeAllowPath]: rules };
+  const { written } = takeOut(session, text, gone);
+  session.manifest.upsert({
+    ...entry,
+    sha256: written === null ? entry.sha256 : sha256(written),
+    items: without(entry.items, gone),
+  });
 }
 
 function retiredNow(entry, retired) {
@@ -465,11 +555,7 @@ export function setPermissions(session, mode, { platform } = {}) {
     writeKitSetting(session, config);
     session.report.change("update", KIT_REL, `permissions.defaults ${mode}`);
   }
-  const analysis = analyzeWorkspace({
-    workspace: session.ws,
-    payloadRoot: session.payloadRoot,
-    platform,
-  });
+  const analysis = analyzeSession(session, platform);
   session.options = {
     ...session.options,
     allowRules: rulesFor(analysis, mode),
@@ -499,6 +585,16 @@ function listLines(title, rules) {
   return [`${title} (${rules.length}):`, ...rules.map((rule) => `  ${rule}`)];
 }
 
+function pluginGroupLines(analysis, setting) {
+  if (setting !== "on") return [];
+  return analysis.groups
+    .filter((group) => group.plugin !== undefined)
+    .map(
+      (group) =>
+        `Group ${group.id}, from the ${group.plugin} plugin: ${group.bash.join(", ")}`,
+    );
+}
+
 export function showPermissions(session, { antigravity, platform } = {}) {
   const kit = effectiveKit(session.ws, session.payloadRoot);
   const setting = permissionsSetting(kit);
@@ -511,17 +607,9 @@ export function showPermissions(session, { antigravity, platform } = {}) {
   lines.push(...listLines("Allow rules the kit added", active));
   lines.push(...listLines("Rules you removed, never added again", declined));
   lines.push(`Your own allow rules: ${own === null ? "unknown" : own}`);
-  if (antigravity) {
-    lines.push(
-      ...antigravityLines(
-        analyzeWorkspace({
-          workspace: session.ws,
-          payloadRoot: session.payloadRoot,
-          platform,
-        }),
-      ),
-    );
-  }
+  const analysis = analyzeSession(session, platform);
+  lines.push(...pluginGroupLines(analysis, setting));
+  if (antigravity) lines.push(...antigravityLines(analysis));
   return lines;
 }
 
@@ -543,7 +631,7 @@ function staleWarnings(analysis, active) {
   );
   if (rest.length > 0) {
     warnings.push(
-      `${rest.length} allow rule(s) no longer apply (${rest.join(", ")}); run mca update to drop them`,
+      `${counted(rest.length, "allow rule")} no longer ${rest.length === 1 ? "applies" : "apply"} (${rest.join(", ")}); run mca update to drop ${rest.length === 1 ? "it" : "them"}`,
     );
   }
   return warnings;
@@ -583,6 +671,7 @@ export function permissionsHealth({ ws, root, lock, platform }) {
     workspace: ws,
     payloadRoot: root,
     platform,
+    plugins: lock.plugins ?? [],
   });
   const entry = lock.entries.find((item) => item.path === claudeSettingsRel);
   const active = entry?.items?.[claudeAllowPath] ?? [];
@@ -598,7 +687,7 @@ export function permissionsHealth({ ws, root, lock, platform }) {
   if (claudeOn && missing.length > 0) {
     results.push({
       status: "warn",
-      message: `${missing.length} kit allow rule(s) are not in ${claudeSettingsRel} yet; run mca update`,
+      message: `${counted(missing.length, "kit allow rule")} ${missing.length === 1 ? "is" : "are"} not in ${claudeSettingsRel} yet; run mca update`,
     });
   }
   if (results.length > 0) return results;

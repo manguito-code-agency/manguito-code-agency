@@ -1,5 +1,6 @@
 import { createGit } from "../lanes/git.mjs";
 import { lanesRoot, listMetas, mainRepo } from "../lanes/paths.mjs";
+import { counted } from "../printable.mjs";
 
 const STALE_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -45,7 +46,7 @@ export function checkLanes(add, { ws, env = process.env, now = Date.now() }) {
     add("lanes", "warn", error.message);
     return;
   }
-  const open = `${metas.length} open lane(s)`;
+  const open = counted(metas.length, "open lane");
   const at = createGit({ env });
   const found = metas.flatMap((meta) => problems(ws, at, meta, now));
   if (found.length === 0) {

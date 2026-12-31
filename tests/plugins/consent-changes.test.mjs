@@ -96,6 +96,10 @@ const SHOWN = {
   requires: [(m) => m.requires.pop(), /- you sign in to connector/],
   contributes: [(m) => delete m.contributes.commands, /- command setup/],
   provides: [(m) => delete m.provides, /- notify provider/],
+  afterInstall: [
+    (m) => (m.afterInstall = "setup"),
+    /\+ command setup starts by itself/,
+  ],
   "requires.tool.name": [need(TOOL, "os", ["linux"]), /\[on linux\]/],
   "requires.tool.versionArg": [
     need(TOOL, "versionArg", "version"),
@@ -155,6 +159,23 @@ const SHOWN = {
   "requires.config.choices": [
     need(CHOICE, "choices", ["cli", "mcp", "web"]),
     /one of cli, mcp, web/,
+  ],
+  "requires.config.labels": [
+    need(CHOICE, "labels", { cli: "Command line" }),
+    /manifest: requires/,
+    true,
+  ],
+  "requires.config.default": [
+    need(URL_SETTING, "default", "https://example.com"),
+    /usually "https:\/\/example\.com"/,
+  ],
+  "requires.config.generate": [
+    (m) => {
+      m.requires[URL_SETTING].type = "text";
+      m.requires[URL_SETTING].generate = true;
+      delete m.requires[URL_SETTING].secure;
+    },
+    /a random one unless you change it/,
   ],
   "requires.config.max": [
     drop(URL_SETTING, "max"),

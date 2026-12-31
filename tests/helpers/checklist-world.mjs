@@ -7,7 +7,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { noteSession } from "../../payload/core/lib/hooks/gates/checklist-session.mjs";
 import { makeHookWorld } from "./hooks-fixture.mjs";
+import {
+  human,
+  toolCall,
+  toolResult,
+  writeTranscript,
+} from "./transcript-turn.mjs";
 
 const worlds = [];
 export const DAY_MS = 86_400_000;
@@ -21,12 +28,27 @@ export function setAge(path, ageMs) {
   utimesSync(path, then, then);
 }
 
+export const SESSION = "sess-c1";
+const ANTIGRAVITY_SESSION = "conv-a1";
+
+export function own(w, { session = SESSION, topics = [], files = {} }) {
+  const entries = [
+    ...topics.map((topic) => ({ topic })),
+    ...Object.entries(files).map(([file, age]) => ({
+      file,
+      at: Date.now() - age,
+    })),
+  ];
+  noteSession(session, entries, w.env);
+}
+
 export function world({
   kit,
   rows = [OPEN],
   text = null,
   checklistAge = 60_000,
   fileAge = 1000,
+  owned = true,
 }) {
   const made = makeHookWorld({ kit });
   worlds.push(made);
@@ -42,7 +64,20 @@ export function world({
   made.changed = join(repo, "src", "a.js");
   writeFileSync(made.changed, "x");
   setAge(made.changed, fileAge);
+  for (const session of owned ? [SESSION, ANTIGRAVITY_SESSION] : []) {
+    own(made, {
+      session,
+      topics: ["feature-x"],
+      files: { [made.changed]: fileAge },
+    });
+  }
   return made;
+}
+
+export const AGENT = [toolCall("a1", "Agent"), toolResult("a1")];
+
+export function finishedAgent(w, ageMs = 5000) {
+  writeTranscript(w.transcript, [human("go", ageMs), ...AGENT]);
 }
 
 export function cleanWorlds() {

@@ -42,6 +42,7 @@ You use the `chrome-devtools` MCP connector. It is off by default. When its tool
 - Stay on the pages the brief lists. Do not sign in with accounts the brief did not give. Never type real secrets into forms.
 - When the brief asks for an accessibility or SEO audit, run the connector's Lighthouse audit and report each failed audit as a plain fact.
 - Do not judge design taste. Report plain facts: sizes, overlaps, cut-off text, colors, flashes, console errors, failed requests.
+- Never write a browser script. A still picture that needs no clicks or sign-in is the lead's to take: `node .agents/core/bin/mca.mjs capture` pictures a loopback app or a workspace HTML file (also at a `#part` address) at a list of sizes, with `--hover <css>` or `--focus <css>` (keyboard focus), and stops after 60 s.
 - One capture per key state. Save files to the folder the brief names, with the numbered prefix it gives. Look at each capture before moving on.
 - The first surprise (blank page, error page, login wall, a tap that does nothing) ends the pass: one capture, then `Blocked: <what the lead must do or decide>`. Retry at most once.
 

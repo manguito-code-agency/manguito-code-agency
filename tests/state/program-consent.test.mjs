@@ -457,7 +457,7 @@ describe("consent per gated skill", () => {
     const args = ["design-taste-frontend", "allow", "--workspace", space];
     assert.equal(await runConsentCommand(args, deps), 0);
     const text = out.join("");
-    assert.match(text, /launch Chrome/);
+    assert.match(text, /opens Chrome/);
     assert.match(text, /install design-taste-frontend's program/);
     assert.equal(consentState(space, "design-taste-frontend"), "allowed");
     assert.equal(consentState(space), "missing");

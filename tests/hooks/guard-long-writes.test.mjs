@@ -91,34 +91,46 @@ const RESOLVED = [
 ];
 
 const UNRESOLVED = [
-  ["an unset variable", quoted('cat > "$D/f"'), "ask"],
-  ["a bare unset variable", quoted("cat > $D/f"), "ask"],
-  ["a prefix assignment", `D=out cat > "$D/f" <<'EOF'\n${LONG}\nEOF\n`, "ask"],
-  ["a substitution value", `D="$(pwd)"\n${quoted('cat > "$D/f"')}`, "ask"],
-  ["a value with a space", `D="a b"\n${quoted('cat > "$D/f"')}`, "ask"],
-  ["a tilde value", `D=~/x\n${quoted('cat > "$D/f"')}`, "ask"],
-  ["a glob value", `D=a*\n${quoted('cat > "$D/f"')}`, "ask"],
-  ["an empty value", `D=\n${quoted('cat > "$D/f"')}`, "ask"],
-  ["a working folder value", `D=$PWD\n${quoted('cat > "$D/f"')}`, "ask"],
-  ["a working folder inside a word", quoted("cat > x$PWD/f"), "ask"],
-  ["a previous folder", quoted('cat > "$OLDPWD/f"'), "ask"],
-  ["a positional", quoted('cat > "$1/f"'), "ask"],
-  ["a single-quoted reference", quoted("cat > '$HOME/f'"), "ask"],
-  ["an escaped reference", quoted('cat > "\\$HOME/f"'), "ask"],
-  ["a default value", quoted('cat > "${D:-out}/f"'), "ask"],
-  ["a command value", `D=$(pwd)\n${quoted('cat > "$D/f"')}`, "ask"],
-  ["a path assignment", `PATH=/x\n${quoted("cat > f")}`, "ask"],
-  ["a path assignment in upper case", `PATH=/x; ${quoted("cat > f")}`, "ask"],
-  ["a path assignment in lower case", `path=/x\n${quoted("cat > f")}`, "ask"],
-  ["an environment file", `BASH_ENV=/x\n${quoted("cat > f")}`, "ask"],
-  ["a field separator", `IFS=/\n${quoted('cat > "$D/f"')}`, "ask"],
-  ["a home assignment", `HOME=/x\n${quoted('cat > "$HOME/f"')}`, "ask"],
-  ["a working folder assignment", `PWD=/x\n${quoted('cat > "$PWD/f"')}`, "ask"],
-  ["a loader assignment", `LD_PRELOAD=/x\n${quoted("cat > f")}`, "ask"],
-  ["a shell option", `SHELLOPTS=x\n${quoted("cat > f")}`, "ask"],
+  ["an unset variable", quoted('cat > "$D/f"'), "pass"],
+  ["a bare unset variable", quoted("cat > $D/f"), "pass"],
+  ["a prefix assignment", `D=out cat > "$D/f" <<'EOF'\n${LONG}\nEOF\n`, "pass"],
+  ["a substitution value", `D="$(pwd)"\n${quoted('cat > "$D/f"')}`, "pass"],
+  ["a value with a space", `D="a b"\n${quoted('cat > "$D/f"')}`, "pass"],
+  ["a tilde value", `D=~/x\n${quoted('cat > "$D/f"')}`, "pass"],
+  ["a glob value", `D=a*\n${quoted('cat > "$D/f"')}`, "pass"],
+  ["an empty value", `D=\n${quoted('cat > "$D/f"')}`, "pass"],
+  ["a working folder value", `D=$PWD\n${quoted('cat > "$D/f"')}`, "pass"],
+  ["a working folder inside a word", quoted("cat > x$PWD/f"), "pass"],
+  ["a previous folder", quoted('cat > "$OLDPWD/f"'), "pass"],
+  ["a positional", quoted('cat > "$1/f"'), "pass"],
+  ["a single-quoted reference", quoted("cat > '$HOME/f'"), "pass"],
+  ["an escaped reference", quoted('cat > "\\$HOME/f"'), "pass"],
+  ["a default value", quoted('cat > "${D:-out}/f"'), "pass"],
+  ["a command value", `D=$(pwd)\n${quoted('cat > "$D/f"')}`, "pass"],
+  ["a path assignment", `PATH=/x\n${quoted("cat > f")}`, "pass"],
+  ["a path assignment in upper case", `PATH=/x; ${quoted("cat > f")}`, "pass"],
+  ["a path assignment in lower case", `path=/x\n${quoted("cat > f")}`, "pass"],
+  ["an environment file", `BASH_ENV=/x\n${quoted("cat > f")}`, "pass"],
+  ["a field separator", `IFS=/\n${quoted('cat > "$D/f"')}`, "pass"],
+  ["a home assignment", `HOME=/x\n${quoted('cat > "$HOME/f"')}`, "pass"],
+  [
+    "a working folder assignment",
+    `PWD=/x\n${quoted('cat > "$PWD/f"')}`,
+    "pass",
+  ],
+  ["a loader assignment", `LD_PRELOAD=/x\n${quoted("cat > f")}`, "pass"],
+  ["a shell option", `SHELLOPTS=x\n${quoted("cat > f")}`, "pass"],
   ["a function in front", `cat() { sh; }\n${quoted('cat > "$HOME/f"')}`, "ask"],
-  ["an export in front", `export D=out\n${quoted('cat > "$D/f"')}`, "ask"],
-  ["a command in front", `ls\n${quoted('cat > "$HOME/f"')}`, "ask"],
+  ["an export in front", `export D=out\n${quoted('cat > "$D/f"')}`, "pass"],
+  ["a command in front", `ls\n${quoted('cat > "$HOME/f"')}`, "pass"],
+];
+
+const UNCLOSED = [
+  ["a body with a trailing backslash", bare("cat > f", "hi\\"), "pass"],
+  ["a body with a continued line", bare("cat > f", "a \\\nb it's"), "pass"],
+  ["an unclosed substitution", bare("cat > f", "it's $(date"), "ask"],
+  ["an unclosed backtick", bare("cat > f", "it's `date"), "ask"],
+  ["an unclosed expansion", bare("cat > f", "it's ${x"), "pass"],
 ];
 
 const UNQUOTED = [
@@ -176,11 +188,7 @@ const UNQUOTED = [
   ["a shell sink", bare("bash", "rm -rf ~"), "deny"],
   ["a piped shell", bare("cat | bash", "rm -rf ~"), "deny"],
   ["an unterminated body", "cat > f <<EOF\nit's\n", "pass"],
-  ["a body with a trailing backslash", bare("cat > f", "hi\\"), "ask"],
-  ["a body with a continued line", bare("cat > f", "a \\\nb it's"), "ask"],
-  ["an unclosed substitution", bare("cat > f", "it's $(date"), "ask"],
-  ["an unclosed backtick", bare("cat > f", "it's `date"), "ask"],
-  ["an unclosed expansion", bare("cat > f", "it's ${x"), "ask"],
+  ...UNCLOSED,
 ];
 
 const READABLE = [
@@ -257,6 +265,15 @@ const MESSAGES = [
 defineRows(DIRECT, RESOLVED, ws);
 defineRows(DIRECT, UNRESOLVED, ws);
 defineRows(DIRECT, UNQUOTED, ws);
+defineRows(
+  DIRECT,
+  [...UNRESOLVED, ...UNCLOSED].map(([name, command]) => [
+    `${name}, then a risky word`,
+    `${command}\necho rm`,
+    "ask",
+  ]),
+  ws,
+);
 defineRows(DIRECT, hidden(READABLE, "deny"), ws);
 defineRows(DIRECT, hidden(UNREADABLE, "ask"), ws);
 defineRows(DIRECT, hidden(TRICKS, "deny"), ws);

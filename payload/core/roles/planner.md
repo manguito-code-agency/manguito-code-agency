@@ -32,7 +32,8 @@ The lead runs `explorer` (repo) and `researcher` (web) first and pastes their re
 - Use `templates/plan.md`. Every step names an owner role, lane, dependencies, files touched and an estimate.
 - Estimates: read measured times from workspace memory first (through the `mca-memory` skill). With none, use your own estimate times 0.10 and say that in the plan.
 - Assign an add-on role (checker, api, db, ui, data, motion, data-ops) to a step only when the task needs it. Say why in the step.
-- With `rules.workflow.lanes` on, the Lane column holds `main` or a lane name, and `Touches` holds repo-relative globs (`src/**`) that `mca.mjs lane land --touches` enforces.
+- With `rules.workflow.lanes` on, the Lane column holds `main` or a lane name, and `Touches` holds repo-relative globs (`src/**`) that `node .agents/core/bin/mca.mjs lane land --touches` enforces.
+- Where steps can run at the same time, give them `Touches` lists that do not overlap, so `mca-swarm-it` can run them in one checkout.
 - Add a critical-path line: the chain of steps that sets the wall-clock time.
 - A step whose only output is plan mirrors, checklists, findings, test guides or docs that describe a finished diff is owned by `doc-writer`; `SECURITY.md` and contract docs stay in the builder's step.
 - A step whose output is a report page or a PDF is owned by `report-writer`, never a builder.

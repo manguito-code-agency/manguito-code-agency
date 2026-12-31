@@ -380,9 +380,9 @@ const hostileShell = [
   ["rm with 66k arguments", `rm -rf ${"a ".repeat(66_000)}`],
   ["git with 40k -C flags", `git ${"-C a ".repeat(40_000)}status`],
   ["33k cd segments", "cd a;".repeat(33_000)],
-  ["600 cd segments within the size cap", "cd a;".repeat(600)],
-  ["600 rm arguments within the size cap", `rm -rf ${"a ".repeat(600)}`],
-  ["nested shell with many segments", `bash -c "${"cd a;".repeat(600)}"`],
+  ["2100 cd segments within the size cap", `${"cd a;".repeat(2100)}echo rm`],
+  ["2100 rm arguments within the size cap", `rm -rf ${"a ".repeat(2100)}`],
+  ["nested shell with many segments", `bash -c "${"cd a;".repeat(2100)}"`],
 ];
 
 for (const [name, command] of hostileShell) {

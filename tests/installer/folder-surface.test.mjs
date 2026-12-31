@@ -96,67 +96,67 @@ const surfaceCases = [
   [
     "the plan gate switched off",
     { kit: { schema: 1, gates: { plan: { enabled: false } } } },
-    /\[weakens a gate\] gates\.plan\.enabled = false/,
+    /\[weakens a check\] gates\.plan\.enabled = false/,
   ],
   [
     "the guard switched off",
     { kit: { schema: 1, gates: { guard: { enabled: false } } } },
-    /\[weakens a gate\] gates\.guard\.enabled = false/,
+    /\[weakens a check\] gates\.guard\.enabled = false/,
   ],
   [
     "the guard read-only paths trimmed",
     { kit: { schema: 1, gates: { guard: { readOnlyPaths: [] } } } },
-    /\[weakens a gate\] gates\.guard\.readOnlyPaths = \[\]/,
+    /\[weakens a check\] gates\.guard\.readOnlyPaths = \[\]/,
   ],
   [
     "the shell tool no longer mapped",
     { kit: { schema: 1, tools: { claude: { shell: [] } } } },
-    /\[weakens a gate\] tools\.claude\.shell = \[\]/,
+    /\[weakens a check\] tools\.claude\.shell = \[\]/,
   ],
   [
     "MCA-105: the comment gate exclude list emptied",
     { kit: { schema: 1, gates: { comments: { exclude: [] } } } },
-    /\[weakens a gate\] gates\.comments\.exclude = \[\]/,
+    /\[weakens a check\] gates\.comments\.exclude = \[\]/,
   ],
   [
     "MCA-105: the plan gate source globs emptied",
     { kit: { schema: 1, gates: { plan: { sourceGlobs: [] } } } },
-    /\[weakens a gate\] gates\.plan\.sourceGlobs = \[\]/,
+    /\[weakens a check\] gates\.plan\.sourceGlobs = \[\]/,
   ],
   [
     "MCA-105: the plan gate window stretched",
     { kit: { schema: 1, gates: { plan: { windowDays: 100000 } } } },
-    /\[weakens a gate\] gates\.plan\.windowDays = 100000/,
+    /\[weakens a check\] gates\.plan\.windowDays = 100000/,
   ],
   [
     "MCA-91: a harness switched off",
     { kit: { schema: 1, harnesses: { claude: { enabled: false } } } },
-    /\[weakens a gate\] harnesses\.claude\.enabled = false/,
+    /\[weakens a check\] harnesses\.claude\.enabled = false/,
   ],
   [
     "MCA-91: a harness entry replaced",
     { kit: { schema: 1, harnesses: { claude: null } } },
-    /\[weakens a gate\] harnesses\.claude = null/,
+    /\[weakens a check\] harnesses\.claude = null/,
   ],
   [
     "MCA-91: a read-only role given the shell",
     { kit: { schema: 1, tools: { claude: { read: ["Read", "Bash"] } } } },
-    /\[weakens a gate\] tools\.claude\.read = \["Read","Bash"\]/,
+    /\[weakens a check\] tools\.claude\.read = \["Read","Bash"\]/,
   ],
   [
     "the manual-test gate switched off",
     { kit: { schema: 1, rules: { git: { manualTestGate: false } } } },
-    /\[weakens a gate\] rules\.git\.manualTestGate = false/,
+    /\[weakens a check\] rules\.git\.manualTestGate = false/,
   ],
   [
     "the git rules replaced by a non-object",
     { kit: { schema: 1, rules: { git: null } } },
-    /\[weakens a gate\] rules\.git = null/,
+    /\[weakens a check\] rules\.git = null/,
   ],
   [
     "a direct branch repo",
     { kit: { schema: 1, rules: { git: { directBranchRepos: ["alpha"] } } } },
-    /\[weakens a gate\] rules\.git\.directBranchRepos = \["alpha"\]/,
+    /\[weakens a check\] rules\.git\.directBranchRepos = \["alpha"\]/,
   ],
   [
     "a commit rule turned off",
@@ -166,21 +166,21 @@ const surfaceCases = [
         rules: { git: { commitRules: { "type-enum": [0] } } },
       },
     },
-    /\[weakens a gate\] rules\.git\.commitRules\.type-enum = \[0\]/,
+    /\[weakens a check\] rules\.git\.commitRules\.type-enum = \[0\]/,
   ],
   [
     "the commit message gate off",
     {
       kit: { schema: 1, gates: { commitMessage: { enabled: false } } },
     },
-    /\[weakens a gate\] gates\.commitMessage\.enabled = false/,
+    /\[weakens a check\] gates\.commitMessage\.enabled = false/,
   ],
   [
     "an own ship phrase",
     {
       kit: { schema: 1, rules: { git: { askPhrases: { ship: ["ok"] } } } },
     },
-    /\[weakens a gate\] rules\.git\.askPhrases\.ship = \["ok"\]/,
+    /\[weakens a check\] rules\.git\.askPhrases\.ship = \["ok"\]/,
   ],
   [
     "notify pings switched on for a provider plugin",
@@ -291,7 +291,7 @@ test("pull request reviewers are listed as a setting and need no trust", async (
   });
   const dry = await world.mca([...quiet, "--dry-run"]);
   assert.match(dry.out, /\[setting\] rules\.git\.pr\.reviewers = \["octo"\]/);
-  assert.doesNotMatch(dry.out, /\[weakens a gate\] rules\.git\.pr/);
+  assert.doesNotMatch(dry.out, /\[weakens a check\] rules\.git\.pr/);
   const result = await world.mca(quiet);
   assert.equal(result.code, 0, result.err);
 });
@@ -381,7 +381,7 @@ describe("R3: sealed inputs do not ask again", () => {
     assert.deepEqual(world.lock().inputs, sealed);
     const again = await world.mca(quiet);
     assert.equal(again.code, 0, again.err);
-    assert.doesNotMatch(again.out, /\[weakens a gate\]/);
+    assert.doesNotMatch(again.out, /\[weakens a check\]/);
   });
 
   test("a hand edit is shown and refused once, then sealed again", async () => {

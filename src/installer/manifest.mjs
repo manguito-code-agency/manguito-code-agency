@@ -174,16 +174,24 @@ export function createManifest(lock = emptyLock()) {
   };
 }
 
-export function readKitConfig(workspace) {
-  const file = join(workspace, KIT_REL);
+export function readKitBytes(workspace) {
   requirePlain(workspace, KIT_REL);
-  let text;
   try {
-    text = readFileSync(file, "utf8");
+    return readFileSync(join(workspace, KIT_REL));
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
   }
+}
+
+export function readKitConfig(workspace) {
+  const bytes = readKitBytes(workspace);
+  return bytes === null ? null : parseKitConfig(workspace, bytes);
+}
+
+export function parseKitConfig(workspace, bytes) {
+  const file = join(workspace, KIT_REL);
+  const text = bytes.toString("utf8");
   let parsed;
   try {
     parsed = JSON.parse(text);

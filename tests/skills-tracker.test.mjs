@@ -12,11 +12,8 @@ const PROBE = "mca.mjs provide tracker pending";
 const SKIPPED = "no tracker provider; skipped";
 
 for (const folder of ["mca-issues", "mca-issue", "mca-start"]) {
-  test(`skill ${folder} is typed by the owner and stops without a tracker`, () => {
+  test(`skill ${folder} stops without a tracker`, () => {
     const body = skill(folder);
-    const first = body.split("\n").find((line) => line.startsWith("1. "));
-    assert.ok(first.includes(`typed \`/${folder}\``));
-    assert.ok(first.includes("never counts"));
     assert.ok(body.includes(CALLS));
     assert.ok(body.includes(SKIPPED));
   });

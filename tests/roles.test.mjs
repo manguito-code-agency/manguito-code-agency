@@ -411,6 +411,38 @@ test("rules, workflow and templates exist", () => {
   ]);
 });
 
+test("a role that names the engine gives its full path", () => {
+  for (const { file, body } of roles) {
+    assert.doesNotMatch(body, /(?<!node \.agents\/core\/bin\/)mca\.mjs/, file);
+  }
+});
+
+test("no role asks for a hand-written browser script", () => {
+  for (const name of [
+    "code-reviewer",
+    "feature-engineer",
+    "ui-design-specialist",
+    "web-checker",
+  ]) {
+    const role = roles.find((r) => r.data.name === name);
+    assert.match(role.body, /Never write a browser script/, name);
+    assert.match(role.body, /mca\.mjs capture/, name);
+  }
+});
+
+test("the build briefs carry one Checks line from the kit template", () => {
+  const brief = readFileSync(join(core, "templates", "brief.md"), "utf8");
+  assert.equal(brief.match(/^- Checks:/gm).length, 1);
+  assert.match(brief, /full check once.*privacy scan only before a push/);
+  for (const skill of ["mca-build", "mca-improve-design"]) {
+    const text = readFileSync(
+      join(core, "..", "skills", skill, "SKILL.md"),
+      "utf8",
+    );
+    assert.match(text, /\.agents\/core\/templates\/brief\.md/, skill);
+  }
+});
+
 test("role sections the skills depend on exist", () => {
   const sections = [["code-reviewer", "## Design critique"]];
   for (const [name, heading] of sections) {

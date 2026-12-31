@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   existsSync,
   mkdirSync,
+  readFileSync,
+  rmSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
@@ -87,6 +89,30 @@ for (const [mode, repos, expected] of directCases) {
     if (expected === "warn") assert.match(result.out, /local commit only/);
   });
 }
+
+const ON_MAIN = [
+  ["checkpoint", "main", "ok", /the owner said so/],
+  ["ship", "main", "ok", /the owner said so/],
+  ["push", "main", "ok", /the owner said so/],
+  ["draft", "main", "warn", /local commit only/],
+  ["ship", "develop", "refuse", /agreed to develop, but the repo is on main/],
+];
+for (const [mode, branch, expected, words] of ON_MAIN) {
+  test(`--on ${branch} on main in ${mode}: ${expected}`, () => {
+    const result = world().check(mode, { extra: ["--on", branch] });
+    assert.equal(verdictOf(result.out, "branch"), expected, result.out);
+    assert.match(result.out, words);
+  });
+}
+
+test("--on holds for one run and refuses a name that is not a branch", () => {
+  const w = world();
+  w.check("ship", { extra: ["--on", "main"] });
+  const later = w.check("ship");
+  assert.equal(verdictOf(later.out, "branch"), "refuse");
+  assert.match(later.out, /rerun with --on main/);
+  assert.equal(w.check("ship", { extra: ["--on", "../x"] }).code, 2);
+});
 
 test("direct branch repos: a detached HEAD still refuses", () => {
   const w = world({ kit: directKit(["alpha"]) });
@@ -396,8 +422,136 @@ test("base: an empty base with no origin/HEAD refuses naming the key", () => {
   w.git("remote", "set-head", "origin", "-d");
   const result = w.check("draft");
   assert.equal(verdictOf(result.out, "base"), "refuse");
-  assert.match(result.out, /rules\.git\.pr\.base/);
+  assert.match(result.out, /run git fetch|which of these/);
   assert.equal(verdictOf(w.check("checkpoint").out, "base"), "warn");
+});
+
+const UNCLEAR = [
+  ["a develop branch beside the default", "develop", {}, "refuse"],
+  ["a dev branch beside the default", "dev", {}, "refuse"],
+  ["another branch only", "topic", {}, "ok"],
+  ["a saved branch", "develop", { baseByRepo: { alpha: "main" } }, "ok"],
+  ["an empty saved branch", "develop", { base: "" }, "refuse"],
+];
+for (const [name, branch, pr, verdict] of UNCLEAR) {
+  test(`base: ${name} is ${verdict} for a ship`, () => {
+    const w = world({ kit: { rules: { git: { pr } } } });
+    w.git("push", "-q", "origin", `main:${branch}`);
+    w.task();
+    const result = w.check("ship");
+    assert.equal(verdictOf(result.out, "base"), verdict, result.out);
+    assert.equal(
+      new RegExp(`goes into: main, ${branch}, then`).test(result.out),
+      verdict === "refuse",
+    );
+    assert.equal(verdictOf(w.check("checkpoint").out, "base"), "ok");
+    const named = w.check("ship", { extra: ["--base", branch] });
+    assert.equal(verdictOf(named.out, "base"), "ok");
+  });
+}
+
+test("base: a commit needs no pull request branch", () => {
+  const w = world();
+  w.git("push", "-q", "origin", "main:develop");
+  w.task();
+  w.put("MSG", "feat: x\n");
+  const argv = ["check", "alpha", "--for", "commit", "--message-file"];
+  const result = w.run([...argv, join(w.name, "MSG")]);
+  assert.equal(result.code, 0, result.out);
+  assert.equal(verdictOf(result.out, "base"), null);
+  const onMain = w.run([...argv, join(w.name, "MSG"), "--on", "main"]);
+  assert.equal(onMain.code, 0, onMain.out);
+});
+
+const BASE_FILE = [".agents", "state", "ship", "alpha", "BASE"];
+const AS_LAST = /ok base: develop \(as last time\)/;
+
+function answered({ pr, mode = "ship", branches = ["develop"] } = {}) {
+  const w = world({ kit: { rules: { git: { pr } } } });
+  for (const name of branches) w.git("push", "-q", "origin", `main:${name}`);
+  w.task();
+  const first = w.check(mode, { extra: ["--base", "develop"] });
+  return { w, first, file: join(w.workspace, ...BASE_FILE) };
+}
+
+for (const mode of ["ship", "draft"]) {
+  test(`base: the branch passed to a ${mode} check is used next time`, () => {
+    const { w } = answered({ mode });
+    for (const next of ["ship", "draft", "push"]) {
+      const result = w.check(next);
+      assert.match(result.out, AS_LAST);
+      assert.equal(result.code, 0, result.out);
+    }
+    assert.doesNotMatch(w.check("checkpoint").out, AS_LAST);
+  });
+}
+
+const NOT_KEPT = [
+  ["a push check", { mode: "push" }],
+  ["a checkpoint check", { mode: "checkpoint" }],
+  ["a saved setting", { pr: { base: "main" } }],
+  ["a repo with one clear branch", { branches: [] }],
+];
+for (const [name, options] of NOT_KEPT) {
+  test(`base: ${name} remembers nothing`, () => {
+    assert.equal(existsSync(answered(options).file), false);
+  });
+}
+
+test("base: a refused check remembers nothing", () => {
+  const w = world();
+  w.git("push", "-q", "origin", "main:develop");
+  const result = w.check("ship", { extra: ["--base", "develop"] });
+  assert.equal(result.code, 1);
+  assert.equal(existsSync(join(w.workspace, ...BASE_FILE)), false);
+});
+
+test("base: a saved setting beats the remembered branch", () => {
+  const { w } = answered();
+  const saved = { rules: { git: { pr: { base: "main" } } } };
+  writeFileSync(
+    join(w.workspace, ".agents", "kit.json"),
+    JSON.stringify(saved),
+  );
+  assert.match(w.check("ship").out, /ok base: main\n/);
+});
+
+test("base: a remembered branch the remote dropped is asked again", () => {
+  const { w } = answered({ branches: ["develop", "dev"] });
+  w.git("push", "-q", "origin", "--delete", "develop");
+  const result = w.check("ship");
+  assert.equal(verdictOf(result.out, "base"), "refuse", result.out);
+});
+
+test("base: the remembered branch itself is asked where it goes", () => {
+  const { w } = answered();
+  w.git("switch", "-q", "develop");
+  const { out } = w.check("ship");
+  assert.equal(verdictOf(out, "base"), "refuse", out);
+  assert.match(out, /main/);
+});
+
+test(
+  "base: a linked state file is neither read nor written",
+  posixOnly("links"),
+  () => {
+    const { w, file } = answered();
+    const outside = join(makeTempDir("mca-outside-"), "kept");
+    writeFileSync(outside, "develop\n");
+    rmSync(file);
+    symlinkSync(outside, file);
+    assert.equal(verdictOf(w.check("ship").out, "base"), "refuse");
+    w.check("ship", { extra: ["--base", "dev"] });
+    assert.equal(readFileSync(outside, "utf8"), "develop\n");
+  },
+);
+
+test("base: a direct branch repo on its default is never asked", () => {
+  const w = world({
+    kit: { rules: { git: { directBranchRepos: ["alpha"] } } },
+  });
+  w.git("push", "-q", "origin", "main:develop");
+  assert.equal(verdictOf(w.check("ship").out, "base"), "ok");
 });
 
 test("base: a --base flag wins over the kit", () => {

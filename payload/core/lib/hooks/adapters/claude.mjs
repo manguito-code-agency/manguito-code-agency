@@ -30,7 +30,10 @@ const tools = {
 
 export const matcherExtras = {
   "pre-tool": ["^Agent$", "^Task$", "mcp__.*"],
+  "post-tool": ["AskUserQuestion"],
 };
+
+const AGENT_TASKS = new Set(["subagent", "workflow"]);
 
 const CUT_OFF_HELPER = /"agent_id"/;
 const CUT_OFF_TOOL = /"tool_name"\s*:\s*"([A-Za-z0-9_-]+)"/g;
@@ -161,6 +164,14 @@ function questionText(input) {
   return firstText(first, ["header", "question"]);
 }
 
+function askCall(payload, input) {
+  return {
+    id: text(payload.tool_use_id),
+    input,
+    response: payload.tool_response,
+  };
+}
+
 function namesOnlyOtherTools(stdin) {
   const names = Array.from(stdin.matchAll(CUT_OFF_TOOL), ([, name]) => name);
   return names.length > 0 && names.every((name) => tools[name] !== "agents");
@@ -174,6 +185,12 @@ function unreadableHelperStart(stdin) {
     fromSubagent: true,
     unreadable: true,
   };
+}
+
+function hasRunningAgents(tasks) {
+  return (
+    Array.isArray(tasks) && tasks.some((task) => AGENT_TASKS.has(task?.type))
+  );
 }
 
 export function normalize(stdin, env = process.env) {
@@ -193,6 +210,8 @@ export function normalize(stdin, env = process.env) {
     event.tool === "ask" ? questionText(input) : editedContent(input);
   if (name.startsWith("mcp__")) normalizeMcp(name, input, event);
   event.prompt = text(payload.prompt);
+  event.promptSource = text(payload.source);
+  event.promptId = text(payload.prompt_id);
   event.sessionId = text(payload.session_id);
   event.cwd = text(payload.cwd) || text(env.CLAUDE_PROJECT_DIR);
   event.transcriptPath = text(payload.transcript_path);
@@ -203,6 +222,8 @@ export function normalize(stdin, env = process.env) {
   event.agentType = text(payload.agent_type);
   event.helperType = text(input.subagent_type);
   event.turnStart = event.event === "prompt";
+  event.agentsRunning = hasRunningAgents(payload.background_tasks);
+  if (name === "AskUserQuestion") event.ask = askCall(payload, input);
   return event;
 }
 

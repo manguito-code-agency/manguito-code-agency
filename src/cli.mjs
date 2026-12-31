@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir as osHomedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,7 @@ import {
   parseHarnessOverride,
 } from "./installer/detect.mjs";
 import {
+  checkRows,
   collectBannerInfo,
   runDoctor,
   runStatus,
@@ -52,8 +53,13 @@ import {
   formatPlan,
   summarizeItems,
 } from "./installer/plan.mjs";
-import { isSealed } from "./installer/surface.mjs";
+import { formatSurface, isSealed } from "./installer/surface.mjs";
 import { formatChecks } from "../payload/core/lib/doctor/index.mjs";
+import {
+  claudeAllowPath,
+  claudeSettingsRel,
+} from "../payload/core/lib/compiler/settings/claude.mjs";
+import { PROGRAM_FACTS } from "../payload/core/lib/state/program-consent.mjs";
 import { readConnectors } from "../payload/core/lib/compiler/settings/connectors.mjs";
 import {
   addSkill,
@@ -86,11 +92,23 @@ import {
   uninstallWorkspace,
   unregister,
 } from "./installer/uninstall.mjs";
-import { commandPlugin } from "./commands/plugin.mjs";
+import {
+  kitLaunchers,
+  offerPathCommand,
+  pathCommandOff,
+  pathCommandStatus,
+  pathRows,
+  pathHost,
+  removePathCommand,
+  turnPathOn,
+  waitsForNewTerminal,
+} from "./installer/path-command.mjs";
+import { select } from "./output/select.mjs";
 import { INSTALLER_VERBS } from "../payload/core/lib/plugins/runner.mjs";
 import {
   commandPlugins,
   offerPlugins,
+  commandPluginForms,
   pluginOptions,
   updatePlugins,
 } from "./commands/plugins.mjs";
@@ -106,6 +124,8 @@ import {
   showPermissions,
 } from "./installer/permissions.mjs";
 import { runUpdate } from "./installer/update.mjs";
+import { commandSettings } from "./commands/settings.mjs";
+import { chooseSetup, readyBlock, saveSetup } from "./commands/setup.mjs";
 import {
   NO_OFFERS_NOTE,
   offerSkills,
@@ -114,12 +134,16 @@ import {
 import { pickList, rawModeAvailable } from "./output/pick-list.mjs";
 import { runUpgrade } from "./installer/upgrade.mjs";
 import { createProgress } from "./output/progress.mjs";
-import { renderBanner } from "./output/banner.mjs";
+import { afterTypedAhead } from "./output/type-ahead.mjs";
+import { APP_NAMES, renderBanner } from "./output/banner.mjs";
+import { counted, wrapped } from "./output/text-width.mjs";
 import { createTerminal } from "./output/terminal.mjs";
+import { summaryBlock } from "./output/summary.mjs";
 import { resolveWorkspace } from "../payload/core/lib/compiler/workspace.mjs";
 import { assertKitSafe } from "./installer/kit-safety.mjs";
 import {
   defaultEngineDir,
+  engineOfCore,
   isRegisteredWorkspace,
   trustedEngineDirs,
 } from "../payload/core/lib/workspace-trust.mjs";
@@ -139,7 +163,7 @@ function rerunHint(offer, platform = process.platform) {
 
 function rotationLines(rotated, id) {
   const lines = [
-    `The engine held versions this release does not vouch for (${rotated.versions.join(", ")}), so its lock key was replaced and its workspace list cleared. Every workspace, this one included, needs mca init once.`,
+    `The kit folder held versions this release cannot verify (${rotated.versions.join(", ")}). So the key that signs install records was replaced and the workspace list cleared. Run mca init once in every workspace, this one too.`,
   ];
   if (rotated.workspaces.length > 0) {
     lines.push(`Cleared workspaces: ${rotated.workspaces.join(", ")}`);
@@ -170,6 +194,7 @@ const COMMANDS = {
     "no-permissions": flag,
     "allow-scripts": text,
     statusline: text,
+    path: text,
   },
   upgrade: {
     engine: text,
@@ -216,6 +241,8 @@ const COMMANDS = {
     "plugin-config": { type: "string", multiple: true },
   },
   plugins: { workspace: text, engine: text },
+  path: { engine: text },
+  settings: { workspace: text, engine: text, repo: text, skill: text },
 };
 
 const PLUGIN_PICKS = {
@@ -230,13 +257,14 @@ for (const name of ["init", "update"]) {
 
 const USAGE = [
   "Usage: mca <command> [options]",
+  "For a screen reader, put MCA_PLAIN=1 before the command: plain numbered rows.",
   "",
   "  init [--workspace <dir>] [--engine <dir>] [--yes] [--dry-run] [--copy]",
   "       [--harness claude,antigravity] [--allow-few-repos] [--no-third-party]",
   "       [--force] [--trust-kit-json] [--permissions on|off | --no-permissions]",
   "       [--allow-scripts <skill,...>] [--statusline on|off]",
   "       [--plugins <a,b> | --no-plugins] [--trust-plugin]",
-  "       [--plugin-config <plugin>.<key>=<value>]",
+  "       [--plugin-config <plugin>.<key>=<value>] [--path on|off]",
   "  upgrade [--rollback [--yes]] [--force] [--engine <dir>] [--workspace <dir>]",
   "  update [--all] [--yes] [--force] [--allow-scripts <skill,...>] [--engine <dir>] [--workspace <dir>]",
   "         [--statusline on|off] [--plugins <a,b> | --no-plugins] [--trust-plugin]",
@@ -253,8 +281,11 @@ const USAGE = [
   "  plugin add <name|owner/repo[@ref]|./path> | remove <name> | update [name]",
   "         | list | search [text] [--yes] [--trust-plugin] [--workspace <dir>] [--engine <dir>]",
   "         [--plugin-config <plugin>.<key>=<value>]  (repeatable; add and update)",
+  "         in a terminal, plugin, add, remove or update without a name shows a tick list",
   "  plugin <name> <command> [args...]  (a plugin's own command, inside the workspace)",
   "  plugins [--workspace <dir>] [--engine <dir>]",
+  "  path [on | off] [--engine <dir>]  (type mca in any folder)",
+  "  settings [<name> [<value>]] [--repo <name>] [--skill <name>] [--workspace <dir>] [--engine <dir>]",
   "  <anything else> is forwarded to the engine's current core",
 ].join("\n");
 
@@ -269,6 +300,15 @@ function parseAnswer(reply, offerAll) {
   return false;
 }
 
+const SCREEN_READER_LINE =
+  "Screen reader? Press Ctrl-C, then put MCA_PLAIN=1 before the command.";
+
+const SECTIONS = {
+  "What setup will do": { part: "1/3" },
+  "Setting up": { part: "2/3" },
+  Ready: { part: "3/3", tone: "ready" },
+};
+
 function createIo(ctx) {
   const rawOut = ctx.stdout ?? ((line) => process.stdout.write(`${line}\n`));
   const rawErr = ctx.stderr ?? ((line) => process.stderr.write(`${line}\n`));
@@ -277,8 +317,13 @@ function createIo(ctx) {
     (ctx.stdout === undefined
       ? { stream: process.stdout, env: ctx.env }
       : { env: ctx.env });
+  const streams = ctx.prompt ?? {
+    input: process.stdin,
+    output: process.stdout,
+  };
   const term = createTerminal({
     stream: terminal.stream,
+    input: streams.input,
     env: terminal.env,
     platform: terminal.platform,
   });
@@ -300,21 +345,18 @@ function createIo(ctx) {
   const banner = (lines) => {
     for (const line of lines) progress.around(() => rawOut(line));
   };
-  const streams = ctx.prompt ?? {
-    input: process.stdin,
-    output: process.stdout,
-  };
   const interactive =
     ctx.interactive ??
     (ctx.confirm !== undefined || streams.input.isTTY === true);
-  const readReply = async (question, hint) => {
-    const rl = createInterface(streams);
-    try {
-      return await rl.question(`${term.printable(question)} ${hint} `);
-    } finally {
-      rl.close();
-    }
-  };
+  const readReply = (question, hint) =>
+    afterTypedAhead(streams.input, ctx.signals, async () => {
+      const rl = createInterface(streams);
+      try {
+        return await rl.question(`${term.printable(question)} ${hint} `);
+      } finally {
+        rl.close();
+      }
+    });
   const ask =
     ctx.confirm ??
     (async (question, { offerAll }) => {
@@ -330,6 +372,13 @@ function createIo(ctx) {
       resume();
     }
   };
+  const block = (content) =>
+    banner(
+      summaryBlock(term, term.columns, {
+        ...SECTIONS[content.title],
+        ...content,
+      }),
+    );
   const prompter =
     interactive && ctx.confirm === undefined
       ? {
@@ -352,25 +401,6 @@ function createIo(ctx) {
   const screen = rawModeAvailable({ ...streams, env: ctx.env })
     ? prompter
     : null;
-  const acceptedKinds = new Set();
-  const confirm = async (question, { kind, explicit = false } = {}) => {
-    const offerAll = kind !== undefined && !explicit;
-    if (offerAll && acceptedKinds.has(kind)) {
-      out(`${question} yes (all)`);
-      return true;
-    }
-    const resume = progress.pause();
-    try {
-      const answer = await ask(question, { offerAll });
-      if (answer === "all" && offerAll) {
-        acceptedKinds.add(kind);
-        return true;
-      }
-      return answer === true;
-    } finally {
-      resume();
-    }
-  };
   const markers = agentMarkers(ctx.env);
   const ownTerminal =
     markers.length === 0 &&
@@ -378,11 +408,40 @@ function createIo(ctx) {
     (ctx.confirm !== undefined ||
       ctx.interactive !== undefined ||
       streams.output.isTTY === true);
+  let everything = false;
+  const acceptAll = () => {
+    everything = ownTerminal;
+  };
+  const confirm = async (question, { kind, explicit = false } = {}) => {
+    const offerAll = kind !== undefined && ownTerminal && !explicit;
+    if (offerAll && everything) {
+      out(`${question} yes (all)`);
+      return true;
+    }
+    const resume = progress.pause();
+    try {
+      const answer = await ask(question, { offerAll });
+      if (answer === "all" && offerAll) acceptAll();
+      return answer === true || (answer === "all" && offerAll);
+    } finally {
+      resume();
+    }
+  };
+  let dressed = false;
+  const dress = () => {
+    dressed = ownTerminal && term.tty;
+    progress.style({ append: dressed });
+  };
   return {
     out,
     err,
+    dress,
+    dressed: () => dressed,
     banner,
+    block,
     confirm,
+    acceptAll,
+    acceptedAll: () => everything,
     interactive,
     ownTerminal,
     markers,
@@ -434,10 +493,7 @@ function printReport(io, report, heading = "Changed") {
     );
   }
   for (const note of report.notices) io.out(`Note: ${note}`);
-  for (const item of report.snippets) {
-    io.out(`Add this to ${item.path} by hand:`);
-    io.out(item.text.trimEnd());
-  }
+  printSnippets(io, report);
 }
 
 function copyNeedsEngineEnv(plan, engine, homedir) {
@@ -476,15 +532,21 @@ async function resolvePermissions({ opts, flagged, ws, analysis, io }) {
     return { state: "pending", store: null, detail: true, drop: !dry };
   }
   if (current !== null) return { state: current, store: null, detail: true };
-  if (opts.yes && io.interactive) {
+  if (opts.yes && io.interactive && io.markers.length === 0) {
     return { state: "on", store: "on", detail: true };
   }
-  if (opts.yes && !opts["dry-run"]) io.out(PERMISSIONS_UNANSWERED_NOTE);
-  if (opts["dry-run"] || !io.interactive) {
+  const agent = io.markers.length > 0;
+  if ((opts.yes || agent) && !opts["dry-run"]) {
+    io.out(PERMISSIONS_UNANSWERED_NOTE);
+  }
+  if (opts["dry-run"] || !io.interactive || agent) {
     return { state: "pending", store: null, detail: true };
   }
   for (const line of permissionLines(analysis, "pending")) io.out(line);
-  const state = (await io.confirm(PERMISSIONS_QUESTION)) ? "on" : "off";
+  const allowed = await io.confirm(PERMISSIONS_QUESTION, {
+    kind: "permissions",
+  });
+  const state = allowed ? "on" : "off";
   return { state, store: state, detail: false };
 }
 
@@ -510,18 +572,122 @@ function assertOwnerTrusts(opts, io) {
   }
 }
 
+function pathFlag(opts, io) {
+  const named = opts.path;
+  if (named !== undefined && named !== "on" && named !== "off") {
+    throw usageError("--path takes on or off");
+  }
+  if (named === "on" && io.markers.length > 0) {
+    throw needsPerson("--path on", io);
+  }
+  return named ?? null;
+}
+
+function pathTools(ctx, io) {
+  const canAsk = io.ownTerminal && io.prompter !== null;
+  return {
+    host: pathHost({
+      env: ctx.env,
+      homedir: ctx.homedir,
+      platform: ctx.platform,
+      registry: ctx.pathRegistry,
+    }),
+    print: io.out,
+    choose: canAsk
+      ? (question) =>
+          select(question, {
+            ...ctx.prompt,
+            env: ctx.env,
+            platform: ctx.platform,
+            signals: ctx.signals,
+          })
+      : null,
+  };
+}
+
+function pathBox(io, lines) {
+  const rows = pathRows(lines);
+  if (rows === null) for (const line of lines) io.out(line);
+  else io.block({ title: "The mca command", rows });
+}
+
+async function finishPath(ctx, io, { flag, yes, engine, boxed }) {
+  const { host, print, choose } = pathTools(ctx, io);
+  const report = boxed ? (lines) => pathBox(io, lines) : undefined;
+  if (flag === "off") {
+    for (const line of pathCommandOff(host)) print(line);
+    return;
+  }
+  if (flag === "on") {
+    await turnPathOn(host, { engine, choose, print, report });
+    return;
+  }
+  if (choose !== null && !yes) {
+    await offerPathCommand(host, { engine, choose, print, report });
+    return;
+  }
+  const unasked = io.markers.length > 0 || (yes && io.prompter !== null);
+  if (unasked && kitLaunchers(host, engine).length === 0) {
+    const shim = join(engine, "current", "bin", "mca.mjs");
+    print(
+      `To type mca in any folder, run in your own terminal: node "${shim}" path on`,
+    );
+  }
+}
+
+async function commandPath(opts, positionals, ctx, io) {
+  const [action] = positionals;
+  if (positionals.length > 1 || ![undefined, "on", "off"].includes(action)) {
+    throw usageError("Usage: mca path [on | off]");
+  }
+  if (action === "on" && io.markers.length > 0) {
+    throw needsPerson("mca path on", io);
+  }
+  const { host, print, choose } = pathTools(ctx, io);
+  if (action !== "on") {
+    const lines =
+      action === "off" ? pathCommandOff(host) : pathCommandStatus(host);
+    for (const line of lines) print(line);
+    return 0;
+  }
+  const { env, homedir, cwd } = ctx;
+  const packageRoot = ctx.packageRoot ?? defaultPackageRoot;
+  const own =
+    opts.engine || env.MCA_ENGINE_HOME
+      ? null
+      : engineOfCore(join(packageRoot, "payload", "core"));
+  const found =
+    own ??
+    engineFor({
+      opts,
+      env,
+      homedir,
+      cwd,
+      ws: optionalWorkspace(opts, cwd),
+    }).path;
+  const engine = requireEngine({ engineHome: found, homedir });
+  return (await turnPathOn(host, { engine, choose, print })) ? 0 : 1;
+}
+
 async function commandInit(opts, ctx, io) {
   const { env, homedir, cwd } = ctx;
   const flagged = permissionsFlag(opts);
   const statusFlag = statuslineFlag(opts);
+  const pathChoice = pathFlag(opts, io);
   const allowScripts = allowScriptsFlag(opts, io);
   const plugins = pluginOptions(opts);
+  if (flagged === "on" && io.markers.length > 0) {
+    throw needsPerson("--permissions on", io);
+  }
   if (flagged === "on" && !io.interactive) {
     throw usageError(
       "--permissions on needs a person at the keyboard: run it in your own terminal",
     );
   }
   const packageRoot = ctx.packageRoot ?? defaultPackageRoot;
+  const guided =
+    io.prompter !== null && io.ownTerminal && !opts.yes && !opts["dry-run"];
+  const agreeToParent = guided ? io.prompter.agree : io.confirm;
   let target = resolve(cwd, opts.workspace ?? ".");
   if (!existsSync(target) || !statSync(target).isDirectory()) {
     throw new InstallerError("WORKSPACE_MISSING", `Not a directory: ${target}`);
@@ -534,11 +700,11 @@ async function commandInit(opts, ctx, io) {
     const accepted =
       !opts.yes &&
       offer !== null &&
-      (await io.confirm(`Install in ${offer} instead?`));
+      (await agreeToParent(`Install in ${offer} instead?`));
     if (!accepted) {
       throw new InstallerError(
         "WORKSPACE_IN_REPO",
-        `Refusing to install inside the git work tree ${detection.gitRoot}${rerunHint(offer, ctx.platform)}`,
+        `This folder is inside the git repo ${detection.gitRoot}, so nothing was installed${rerunHint(offer, ctx.platform)}`,
       );
     }
     target = offer;
@@ -548,7 +714,7 @@ async function commandInit(opts, ctx, io) {
     yes: Boolean(opts.yes),
     allowFewRepos: Boolean(opts["allow-few-repos"]),
   });
-  if (!decision.proceed) {
+  if (!decision.proceed && !guided) {
     for (const warning of detection.warnings) io.err(warning);
     const confirmed =
       !opts.yes &&
@@ -558,7 +724,7 @@ async function commandInit(opts, ctx, io) {
     if (!confirmed) {
       throw new InstallerError(
         "WORKSPACE_FEW_REPOS",
-        "This does not look like a workspace; pass --yes --allow-few-repos to install anyway",
+        "This folder does not look like a workspace (a folder that holds your repos), so nothing was changed. To install here anyway, add --yes --allow-few-repos",
       );
     }
   }
@@ -591,33 +757,29 @@ async function commandInit(opts, ctx, io) {
       manifest: createManifest(readInitLock(ws, engine.path)),
     });
   }
+  if (io.dressed() && !io.term.plain) sayScreenReader(io);
   if (io.term.tty) {
-    io.banner(
-      renderBanner(
-        io.term,
-        collectBannerInfo({
-          workspace: ws,
-          payloadRoot,
-          kit,
-          version: id,
-          enginePath: engine.path,
-          homedir,
-          thirdParty: entries.length,
-        }),
-      ),
+    showBanner(
+      io,
+      collectBannerInfo({
+        workspace: ws,
+        payloadRoot,
+        kit,
+        version: id,
+        enginePath: engine.path,
+        homedir,
+        thirdParty: entries.length,
+      }),
     );
   }
   const analysis = analyzeWorkspace({
     workspace: ws,
     payloadRoot,
     platform: ctx.platform,
+    plugins: createManifest(readInitLock(ws, engine.path)).pluginList(),
   });
-  const permissions = {
-    analysis,
-    ...(await resolvePermissions({ opts, flagged, ws, analysis, io })),
-  };
   const claudeVersion = detectClaudeVersion(pathOptions);
-  const statusline = await chooseStatusLine({
+  const statusLine = {
     flag: statusFlag,
     enabled:
       effectiveKit(ws, payloadRoot, { harnessOverride }).harnesses?.claude
@@ -629,32 +791,81 @@ async function commandInit(opts, ctx, io) {
     homedir,
     platform: ctx.platform,
     managedDirs: pathOptions.managedDirs,
-    yes: Boolean(opts.yes),
-    interactive: io.interactive,
-    dryRun: Boolean(opts["dry-run"]),
-    note: !opts["dry-run"],
-    ask: io.confirm,
-    print: io.out,
-  });
-  const plan = buildPlan({
-    workspace: ws,
-    detection,
-    engine,
-    versionId: id,
-    packageRoot,
-    options: { copy: opts.copy, force: Boolean(opts.force) },
-    thirdParty: entries,
-    harnessOverride,
-    permissions,
-    claudeVersion,
-  });
-  for (const line of formatPlan(plan)) io.out(line);
-  if (statusline === "on") {
-    io.out("Status line: .claude/settings.json gets a statusLine entry.");
+  };
+  const planFor = (permissions, statusline) => {
+    const plan = buildPlan({
+      workspace: ws,
+      detection,
+      engine,
+      versionId: id,
+      packageRoot,
+      options: { copy: opts.copy, force: Boolean(opts.force) },
+      thirdParty: entries,
+      harnessOverride,
+      permissions,
+      claudeVersion,
+    });
+    const lines = formatPlan(plan);
+    if (statusline === "on") {
+      lines.push("Status line: .claude/settings.json gets a statusLine entry.");
+    }
+    return { plan, lines };
+  };
+  let detailed = false;
+  const chosen = guided
+    ? await chooseSetup(ctx, io, {
+        ws,
+        engine: engine.path,
+        payloadRoot,
+        kit: kit ?? effectiveKit(ws, payloadRoot, { harnessOverride }),
+        version: id,
+        detection,
+        analysis,
+        flagged,
+        statusLine,
+        entries,
+        owned,
+        allowScripts,
+        plugins,
+        notes: [
+          ...(decision.proceed ? [] : detection.warnings),
+          ...(decision.proceed
+            ? []
+            : ["This folder will be treated as a workspace."]),
+        ],
+        permissionLines: () => permissionLines(analysis, "pending"),
+        plan: (permissions, statusline) => {
+          detailed = true;
+          return planFor({ analysis, ...permissions, detail: true }, statusline)
+            .lines;
+        },
+      })
+    : undefined;
+  if (chosen === null) {
+    throw new InstallerError("ABORTED", "Nothing was changed");
   }
+  const permissions = {
+    analysis,
+    ...(chosen?.permissions ??
+      (await resolvePermissions({ opts, flagged, ws, analysis, io }))),
+  };
+  const statusline = chosen
+    ? chosen.statusline
+    : await chooseStatusLine({
+        ...statusLine,
+        yes: Boolean(opts.yes),
+        interactive: io.interactive,
+        dryRun: Boolean(opts["dry-run"]),
+        note: !opts["dry-run"],
+        ask: (question) => io.confirm(question, { kind: "statusline" }),
+        print: io.out,
+      });
+  if (chosen) entries = chosen.entries;
+  const { plan, lines } = planFor(permissions, statusline);
+  if (!chosen) for (const line of lines) io.out(line);
   if (copyNeedsEngineEnv(plan, engine, homedir)) {
     io.out(
-      "Warning: copy mode with a non-default engine; hooks run guard-only unless MCA_ENGINE_HOME is set in your harness's environment.",
+      "Warning: with copies and a custom kit folder, only the guard runs. Set MCA_ENGINE_HOME where your agent app starts to run every check.",
     );
   }
   if (opts["dry-run"]) {
@@ -668,10 +879,19 @@ async function commandInit(opts, ctx, io) {
       "this folder brings settings or files the kit has not reviewed with you (marked above); the owner must read the plan and the listed settings first, then rerun with --yes --trust-kit-json",
     );
   }
-  if (!opts.yes && !(await io.confirm("Apply this plan?"))) {
+  if (!opts.yes && !chosen && !(await io.confirm("Apply this plan?"))) {
     throw new InstallerError("ABORTED", "Nothing was changed");
   }
-  if (!opts.yes && needsTrust) {
+  if (chosen && plan.engine.unvouched.length > 0) {
+    await confirmLockKey(io, plan);
+  }
+  const unreviewed = chosen
+    ? plan.surface.items.length > 0 && !opts["trust-kit-json"]
+    : needsTrust;
+  if (!opts.yes && unreviewed) {
+    if (chosen) {
+      for (const line of formatSurface(plan.surface)) io.out(line);
+    }
     const accepted = await io.confirm("Use these settings from this folder?");
     if (!accepted) {
       throw new InstallerError(
@@ -685,15 +905,22 @@ async function commandInit(opts, ctx, io) {
     ...entries,
     ...owned.map((name) => ({ name, program: [name] })),
   ];
+  const short = Boolean(chosen) && !detailed && io.dressed();
   const consentAnswers = await collectProgramConsent(ws, asked, {
     allow: allowScripts,
     yes: Boolean(opts.yes),
     ownTerminal: io.ownTerminal,
-    ask: io.confirm,
-    print: io.out,
+    ask: chosen
+      ? async (_, { skills }) =>
+          skills.every((name) => chosen.helpers.includes(name))
+      : io.confirm,
+    print: short ? withoutFacts(io.out) : io.out,
     engineDirs: [engine.path],
     platform: ctx.platform,
   });
+  const said = [];
+  const sayConsent = short ? (line) => said.push(line) : io.out;
+  io.progress.style({ transient: short });
   io.progress.plan(INIT_STEP_COUNT);
   const { session, installed } = await applyInit({
     workspace: ws,
@@ -722,7 +949,7 @@ async function commandInit(opts, ctx, io) {
         ? async (s, steps) => {
             for (const [skill, answer] of consentAnswers) {
               recordProgramConsent(s.ws, skill, answer, {
-                print: io.out,
+                print: sayConsent,
                 engineDirs: [s.engineDir],
                 platform: ctx.platform,
               });
@@ -748,21 +975,51 @@ async function commandInit(opts, ctx, io) {
       ? `reused version ${installed.id}`
       : `switched to version ${installed.id}`
     : `installed version ${installed.id}`;
-  io.out(`Engine ${installed.engine}: ${engineNote}`);
-  printReport(io, session.report);
-  if (permissions.state === "on") {
+  if (!short) {
+    io.out(`Engine ${installed.engine}: ${engineNote}`);
+    printReport(io, session.report);
+  }
+  if (!short && permissions.state === "on") {
     const applied = effectiveKit(session.ws, session.payloadRoot);
     for (const line of permissionNotes(applied, analysis)) io.out(line);
   }
-  const pluginCode = await offerPlugins(
-    ctx,
-    io,
-    workspaceOpener(ctx, ws, installed.engine),
-    { ...plugins, mode: "init" },
-  );
-  warnOldClaude(io, session, pathOptions);
-  noteAntigravityModels(io, session);
-  io.out(runHint(installed.engine));
+  const opener = workspaceOpener(ctx, ws, installed.engine);
+  const helpers = helperAnswers(consentAnswers, said);
+  const problems = [...helpers.problems];
+  const sayProblem = short ? (line) => problems.push(line) : io.out;
+  if (chosen) keepSetup(sayProblem, opener, chosen);
+  if (short) {
+    printSnippets(io, session.report);
+    printProblems(io, session.report, problems);
+    Object.assign(io, { held: new Map(), notes: [], left: [], next: [] });
+  }
+  const pluginCode = await offerPlugins(ctx, io, opener, {
+    ...plugins,
+    mode: "init",
+    shown: chosen?.shown,
+  }).catch((error) => {
+    if (short) printStopped(io, session, installed.engine);
+    throw error;
+  });
+  const warnings = oldClaudeWarnings(session, pathOptions);
+  if (short) {
+    printSetUp(io, session, {
+      installed,
+      permissions,
+      statusline,
+      helpers,
+      warnings,
+    });
+  } else {
+    for (const message of warnings) io.out(`Warning: ${message}`);
+    noteAntigravityModels(io, session);
+  }
+  if (!chosen) {
+    const onPath =
+      pathChoice === "on" ||
+      kitLaunchers(pathTools(ctx, io).host, installed.engine).length > 0;
+    io.out(runHint(installed.engine, onPath));
+  }
   if (!io.ownTerminal && !opts["no-third-party"]) {
     const skills = unansweredSkills(
       session.ws,
@@ -774,7 +1031,207 @@ async function commandInit(opts, ctx, io) {
     );
     printFinish(io, ctx, { workspace: ws, engine: installed.engine, skills });
   }
+  await finishPath(ctx, io, {
+    flag: pathChoice,
+    yes: Boolean(opts.yes),
+    engine: installed.engine,
+    boxed: Boolean(chosen),
+  });
+  if (chosen) printReady(ctx, io, session, installed.engine);
   return session.report.attention ? 1 : pluginCode;
+}
+
+const HARNESS_NOTES = {
+  claude:
+    "Claude Code uses the allow rules after you accept its folder trust prompt",
+  antigravity:
+    "Antigravity keeps its own allow rules; see mca permissions show --antigravity",
+};
+
+const done = (label, ...values) => ({ mark: "done", label, values });
+const noted = (value) => ({ mark: "note", label: "Note", values: [value] });
+const warned = (label, value) => ({ mark: "warn", label, values: [value] });
+
+const HELPER_FACTS = new Set(Object.values(PROGRAM_FACTS));
+
+const withoutFacts = (print) => (line) => {
+  if (!HELPER_FACTS.has(line)) print(line);
+};
+
+function helperAnswers(answers, said) {
+  const expected = new Map(
+    [...answers].map(([skill, { answer }]) => [
+      `${skill}: helper scripts ${answer}`,
+      { skill, answer },
+    ]),
+  );
+  const answered = (wanted) =>
+    said
+      .map((line) => expected.get(line))
+      .filter((item) => item?.answer === wanted)
+      .map((item) => item.skill);
+  return {
+    on: answered("allowed"),
+    off: answered("refused"),
+    problems: said.filter((line) => !expected.has(line)),
+  };
+}
+
+function helperRows({ on, off }) {
+  const later = "turn them on later: mca settings helpers";
+  return [
+    ...(on.length > 0 ? [done("Helper scripts", `on: ${on.join(", ")}`)] : []),
+    ...(off.length > 0
+      ? [warned("Left out", `helper scripts of ${off.join(", ")}; ${later}`)]
+      : []),
+  ];
+}
+
+function newNotes(io, report) {
+  const shown = new Set(reportNotes(report));
+  return [...new Set(io.notes)].filter((line) => !shown.has(line));
+}
+
+function printProblems(io, report, problems) {
+  const lines = [...reportNotes(report), ...problems];
+  if (lines.length > 0) {
+    const rows = lines.map((line) => warned("Note", line));
+    io.block({ title: "Check these", rows });
+  }
+}
+
+function printSnippets(io, report) {
+  for (const item of report.snippets) {
+    io.out(`Add this to ${item.path} by hand:`);
+    io.out(item.text.trimEnd());
+  }
+}
+
+function reportNotes({ skipped, conflicts, notices }) {
+  return [
+    ...skipped.map((item) => `Skipped ${item.path}: ${item.reason}`),
+    ...conflicts.map((item) =>
+      item.newPath
+        ? `${item.path} was edited here; the new version is ${item.newPath}`
+        : `${item.path} was edited here and is no longer shipped; kept`,
+    ),
+    ...notices,
+  ];
+}
+
+function printSetUp(io, session, facts) {
+  const { installed, permissions, statusline, helpers, warnings } = facts;
+  const { ws, payloadRoot, manifest } = session;
+  const kit = effectiveKit(ws, payloadRoot);
+  const info = collectBannerInfo({
+    workspace: ws,
+    payloadRoot,
+    kit,
+    version: installed.id,
+    enginePath: installed.engine,
+    thirdParty: manifest.thirdPartyList().length,
+  });
+  const allowing = permissions.state === "on";
+  const held = manifest.get(claudeSettingsRel)?.items?.[claudeAllowPath];
+  const allowed = allowing ? (held?.length ?? 0) : 0;
+  const written = { claude: allowed > 0, antigravity: allowing };
+  const harnessNotes = Object.keys(HARNESS_NOTES)
+    .filter((id) => written[id] && kit.harnesses?.[id]?.enabled === true)
+    .map((id) => HARNESS_NOTES[id]);
+  const statusLineHeld = statusLineRecord(manifest)?.startsWith("node ");
+  const extra = info.extra > 0 ? ` and ${info.extra} extra` : "";
+  io.block({
+    title: "Setting up",
+    rows: [
+      done("Version", installed.id),
+      done("Team", `${info.roles} roles, ${info.skills} kit skills${extra}`),
+      ...(allowed > 0
+        ? [
+            done(
+              "Permissions",
+              `${counted(allowed, "command")} allowed in Claude Code`,
+            ),
+          ]
+        : []),
+      ...(statusline === "on" && statusLineHeld
+        ? [done("Status line", "on")]
+        : []),
+      ...helperRows(helpers),
+      ...pluginRows(io, ws, installed.engine),
+      ...[...newNotes(io, session.report), ...harnessNotes, ...warnings].map(
+        noted,
+      ),
+    ],
+  });
+}
+
+function pluginRows(io, ws, engine) {
+  return [
+    ...createManifest(readInitLock(ws, engine))
+      .pluginList()
+      .map(({ name, version }) =>
+        done(name, `installed ${version}`, ...(io.held.get(name) ?? [])),
+      ),
+    ...io.left.map((line) => warned("Left out", line)),
+  ];
+}
+
+function printStopped(io, session, engine) {
+  const rows = [
+    ...pluginRows(io, session.ws, engine),
+    ...newNotes(io, session.report).map(noted),
+  ];
+  if (rows.length > 0) io.block({ title: "Plugins so far", rows });
+  io.out("The kit is set up. Add plugins later: mca plugin");
+}
+
+function sayScreenReader(io) {
+  const room = io.term.columns - 1;
+  for (const line of wrapped(SCREEN_READER_LINE, room)) io.out(line);
+}
+
+function showBanner(io, info) {
+  if (!io.dressed()) return io.banner(renderBanner(io.term, info));
+  io.banner(renderBanner(io.term, { ...info, models: [] }, { fit: true }));
+}
+
+function printReady(ctx, io, session, engine) {
+  const kit = effectiveKit(session.ws, session.payloadRoot);
+  const { host } = pathTools(ctx, io);
+  const { hint, ...block } = readyBlock({
+    workspace: basename(session.ws),
+    engine,
+    harnesses: Object.keys(APP_NAMES)
+      .filter((id) => kit.harnesses?.[id]?.enabled === true)
+      .map((id) => APP_NAMES[id]),
+    onPath: kitLaunchers(host, engine).length > 0,
+    later: waitsForNewTerminal(host),
+    todo: io.next ?? [],
+  });
+  io.block(block);
+  if (hint !== null) {
+    io.out("");
+    io.out(hint);
+  }
+}
+
+function keepSetup(print, open, chosen) {
+  try {
+    saveSetup(open, chosen);
+  } catch (error) {
+    if (!(error instanceof InstallerError)) throw error;
+    print(`Note: ${error.message}; change it later with mca settings`);
+  }
+}
+
+async function confirmLockKey(io, plan) {
+  io.out(
+    `Versions this release cannot verify: ${plan.engine.unvouched.join(", ")} (moved from versions/ to quarantine/)`,
+  );
+  io.out(ROTATION_PLAN_LINE);
+  if (!(await io.confirm("Replace that key now?"))) {
+    throw new InstallerError("ABORTED", "Nothing was changed");
+  }
 }
 
 function workspaceOpener(ctx, workspace, engineHome) {
@@ -788,9 +1245,10 @@ function workspaceOpener(ctx, workspace, engineHome) {
     });
 }
 
-function runHint(enginePath) {
+function runHint(enginePath, onPath) {
   const shim = join(enginePath, "current", "bin", "mca.mjs");
-  return `Run the kit CLI with: node "${shim}" <command> (for example status or doctor). Where a message says mca <command>, run that command this way.`;
+  const typed = `Where you read "mca <command>", type: node "${shim}" <command>`;
+  return onPath ? typed : `mca is not on your PATH. ${typed}`;
 }
 
 function printFinish(io, ctx, { workspace, engine, skills, all = false }) {
@@ -806,12 +1264,14 @@ function printFinish(io, ctx, { workspace, engine, skills, all = false }) {
   for (const line of lines) io.out(line);
 }
 
-function warnOldClaude(io, session, pathOptions) {
+function oldClaudeWarnings(session, pathOptions) {
   const kit = effectiveKit(session.ws, session.payloadRoot);
-  if (kit.harnesses?.claude?.enabled !== true) return;
+  if (kit.harnesses?.claude?.enabled !== true) return [];
+  const warnings = [];
   checkClaudeVersion((_id, status, message) => {
-    if (status === "warn") io.out(`Warning: ${message}`);
+    if (status === "warn") warnings.push(message);
   }, detectClaudeVersion(pathOptions));
+  return warnings;
 }
 
 function noteAntigravityModels(io, session) {
@@ -842,7 +1302,7 @@ async function confirmRotation(opts, io, { engine, homedir, packageRoot }) {
   });
   if (preview === null) return;
   io.out(
-    `Versions in the engine not vouched by this release: ${preview.versions.join(", ")} (moved out of versions/ into quarantine/)`,
+    `Versions this release cannot verify: ${preview.versions.join(", ")} (moved from versions/ to quarantine/)`,
   );
   io.out(ROTATION_PLAN_LINE);
   if (preview.workspaces.length > 0) {
@@ -850,7 +1310,7 @@ async function confirmRotation(opts, io, { engine, homedir, packageRoot }) {
       `Workspaces that will need mca init: ${preview.workspaces.join(", ")}`,
     );
   }
-  if (!opts.yes && !(await io.confirm("Replace the engine's lock key now?"))) {
+  if (!opts.yes && !(await io.confirm("Replace that key now?"))) {
     throw new InstallerError(
       "ABORTED",
       "Nothing was changed; rerun with --yes to confirm",
@@ -858,13 +1318,19 @@ async function confirmRotation(opts, io, { engine, homedir, packageRoot }) {
   }
 }
 
+function engineLine(result, rollback) {
+  if (rollback) return `Rolled back ${result.from} -> ${result.to}`;
+  if (result.upToDate) return `Engine is already on ${result.to}.`;
+  return `Engine ${result.from ?? "none"} -> ${result.to}`;
+}
+
 function printUpgrade(io, result, { rollback }) {
   if (result.rotated !== null) {
     for (const line of rotationLines(result.rotated, result.to)) io.out(line);
   }
-  if (rollback) io.out(`Rolled back ${result.from} -> ${result.to}`);
-  else if (result.upToDate) io.out(`Engine is already on ${result.to}.`);
-  else io.out(`Engine ${result.from ?? "none"} -> ${result.to}`);
+  const dressed = io.dressed();
+  if (dressed) printUpgradeBlock(io, result, { rollback });
+  else io.out(engineLine(result, rollback));
   if (result.upToDate && result.fromEngineCopy) {
     io.out(
       "Nothing newer in this copy. To pull a newer release run: npx -y github:<owner>/<repo>#<tag> upgrade",
@@ -872,11 +1338,13 @@ function printUpgrade(io, result, { rollback }) {
   }
   for (const item of result.workspaces) {
     if (item.status !== "synced") {
+      if (dressed) continue;
       io.out(`Workspace ${item.path}: ${item.status} (${item.reason})`);
       for (const line of item.notices ?? []) io.out(`Note: ${line}`);
       continue;
     }
-    io.out(`Workspace ${item.path}: synced`);
+    const named = `Workspace ${item.path}:`;
+    io.out(dressed ? `\n${named}` : `${named} synced`);
     printReport(io, item.report);
   }
   if (rollback && result.workspaces.some((item) => item.status === "error")) {
@@ -884,6 +1352,34 @@ function printUpgrade(io, result, { rollback }) {
       "To finish the rollback: fix the reason above, run mca upgrade with the newer release, then mca upgrade --rollback again.",
     );
   }
+}
+
+function workspaceRows(item) {
+  const synced = item.status === "synced";
+  const state = synced ? "synced" : `${item.status} (${item.reason})`;
+  const held = synced
+    ? item.report.skipped.length + item.report.conflicts.length
+    : 0;
+  const mark =
+    held > 0
+      ? "warn"
+      : ({ synced: "done", error: "fail" }[item.status] ?? "warn");
+  return [
+    { mark, label: "Workspace", values: [item.path, state] },
+    ...(synced ? [] : (item.notices ?? []).map(noted)),
+  ];
+}
+
+function printUpgradeBlock(io, result, { rollback }) {
+  const rows = result.workspaces.flatMap(workspaceRows);
+  const engine =
+    !rollback && result.upToDate
+      ? `already on ${result.to}`
+      : `${result.from ?? "none"} -> ${result.to}`;
+  io.block({
+    title: rollback ? "Rolled back" : "Engine update",
+    rows: [done("Engine", engine), ...rows],
+  });
 }
 
 async function commandUpgrade(opts, ctx, io) {
@@ -900,7 +1396,9 @@ async function commandUpgrade(opts, ctx, io) {
     });
     expect = target.to;
     io.out(`Roll back ${target.from} -> ${target.to}`);
-    if (!opts.yes && !(await io.confirm(`Switch the engine to ${expect}?`))) {
+    const agree =
+      io.prompter !== null && io.ownTerminal ? io.prompter.agree : io.confirm;
+    if (!opts.yes && !(await agree(`Switch the engine to ${expect}?`))) {
       throw new InstallerError(
         "ABORTED",
         "Nothing was changed; rerun with --yes to confirm",
@@ -959,6 +1457,7 @@ async function commandUpdate(opts, ctx, io) {
     claudeVersion: detectClaudeVersion(ctx.pathOptions),
     interactive: io.interactive,
     ownTerminal: io.ownTerminal,
+    agent: io.markers.length > 0,
     allowScripts,
     statusline,
     env,
@@ -977,6 +1476,7 @@ async function commandUpdate(opts, ctx, io) {
       print: io.out,
       printError: io.err,
       confirm: io.confirm,
+      acceptedAll: io.acceptedAll,
       screen: io.screen,
       report: (report) => printReport(io, report),
       upgraded: (upgrade) => printUpgrade(io, upgrade, { rollback: false }),
@@ -1075,9 +1575,18 @@ async function commandUninstall(opts, ctx, io) {
       io.out("Some files were kept; review them or rerun with --force.");
     }
   }
+  const { host } = pathTools(ctx, io);
+  const launchers = kitLaunchers(host, engine.path);
   if (opts["remove-engine"]) {
     const removed = removeEngine({ engineHome: engine.path, homedir });
     io.out(`Removed engine ${removed.engine}`);
+    if (launchers.length > 0) {
+      for (const line of removePathCommand(host, launchers)) io.out(line);
+    }
+  } else if (launchers.length > 0) {
+    io.out(
+      `${launchers[0].name} stays on your PATH for your other workspaces; "${launchers[0].name} path off" removes it.`,
+    );
   }
   return 0;
 }
@@ -1098,19 +1607,17 @@ function commandStatus(opts, ctx, io) {
   });
   if (io.term.tty && status.harnesses) {
     const dir = join(status.engine, "current", "payload");
-    io.banner(
-      renderBanner(
-        io.term,
-        collectBannerInfo({
-          workspace: ws,
-          payloadRoot: dir,
-          kit: effectiveKit(ws, dir),
-          version: status.version ?? "unknown",
-          enginePath: status.engine,
-          homedir: ctx.homedir,
-          thirdParty: status.skills.length,
-        }),
-      ),
+    showBanner(
+      io,
+      collectBannerInfo({
+        workspace: ws,
+        payloadRoot: dir,
+        kit: effectiveKit(ws, dir),
+        version: status.version ?? "unknown",
+        enginePath: status.engine,
+        homedir: ctx.homedir,
+        thirdParty: status.skills.length,
+      }),
     );
   }
   io.out(`Workspace: ${status.workspace}`);
@@ -1122,11 +1629,11 @@ function commandStatus(opts, ctx, io) {
   );
   if (status.problem) io.out(`Problem: ${status.problem}`);
   if (status.harnesses)
-    io.out(`Harnesses enabled: ${status.harnesses.join(", ") || "none"}`);
+    io.out(`Apps: ${status.harnesses.join(", ") || "none"}`);
   if (status.connectors)
     io.out(`Connectors: ${status.connectors.join(", ") || "none"}`);
   io.out(`Links and copies: ${status.links}`);
-  io.out(`Third-party skills: ${status.skills.join(", ") || "none"}`);
+  io.out(`Extra skills: ${status.skills.join(", ") || "none"}`);
   if (status.registered !== undefined)
     io.out(`Registered: ${status.registered ? "yes" : "no"}`);
   return status.problem ? 1 : 0;
@@ -1150,7 +1657,14 @@ async function commandDoctor(opts, ctx, io) {
     env: ctx.env,
     spawn: ctx.spawn,
   });
-  for (const line of formatChecks(result.checks)) io.out(line);
+  const lines = formatChecks(result.checks);
+  if (io.dressed()) {
+    io.block({ title: "Doctor", rows: checkRows(result.checks) });
+    io.out("");
+    io.out(lines.at(-1));
+  } else {
+    for (const line of lines) io.out(line);
+  }
   return result.ok ? 0 : 1;
 }
 
@@ -1206,8 +1720,8 @@ function commandPermissions(opts, positionals, ctx, io) {
   if (opts.antigravity && action !== "show") {
     throw usageError("--antigravity belongs to mca permissions show");
   }
-  if (action === "on" && !io.interactive) {
-    throw usageError("run mca permissions on in your own terminal");
+  if (action === "on" && !io.ownTerminal) {
+    throw needsPerson("mca permissions on", io);
   }
   const session = sessionFor(opts, ctx);
   if (action === "show") {
@@ -1225,6 +1739,14 @@ function commandPermissions(opts, positionals, ctx, io) {
     for (const line of permissionNotes(kit, analysis)) io.out(line);
   }
   return 0;
+}
+
+function commandOwnSettings(opts, positionals, ctx, io) {
+  if (!io.ownTerminal) throw needsPerson("mca settings", io);
+  return commandSettings(opts, positionals, ctx, io, {
+    open: () => sessionFor(opts, ctx),
+    fetcher: () => ctx.fetcher ?? createGitFetcher(),
+  });
 }
 
 async function commandSkills(opts, positionals, ctx, io) {
@@ -1266,7 +1788,7 @@ async function commandSkills(opts, positionals, ctx, io) {
         `${row.name}  ${row.repo}@${row.commit.slice(0, 8)}  ${row.license}${latest}`,
       );
     }
-    if (rows.length === 0) io.out("No third-party skills installed.");
+    if (rows.length === 0) io.out("No extra skills installed.");
     if (offline)
       io.out("Note: upstream check skipped (offline or git unavailable).");
     for (const entry of available)
@@ -1299,7 +1821,7 @@ async function commandSkills(opts, positionals, ctx, io) {
     }
     printKept(result.kept);
     if (updates && !result.cancelled) {
-      io.out(`Updated ${result.updated} skill(s).`);
+      io.out(`Updated ${counted(result.updated, "skill")}.`);
     }
   };
   const printKept = (lines) => {
@@ -1331,7 +1853,7 @@ async function commandSkills(opts, positionals, ctx, io) {
       code = 1;
     }
     if (!target) printKept(result.kept);
-    io.out(`Updated ${result.updated} skill(s).`);
+    io.out(`Updated ${counted(result.updated, "skill")}.`);
   };
   const offerToAdd = async () => {
     if (screen !== null) return pickSkills(false);
@@ -1504,6 +2026,8 @@ export async function run(argv, context = {}) {
           "permissions",
           "skills",
           "plugin",
+          "path",
+          "settings",
         ].includes(command),
         options: COMMANDS[command],
       });
@@ -1512,6 +2036,7 @@ export async function run(argv, context = {}) {
     }
     const { values, positionals } = parsed;
     assertOwnerTrusts(values, io);
+    if (!values.yes) io.dress();
     switch (command) {
       case "init":
         return await commandInit(values, ctx, io);
@@ -1521,6 +2046,10 @@ export async function run(argv, context = {}) {
         return await commandUpdate(values, ctx, io);
       case "uninstall":
         return await commandUninstall(values, ctx, io);
+      case "settings":
+        return await commandOwnSettings(values, positionals, ctx, io);
+      case "path":
+        return await commandPath(values, positionals, ctx, io);
       case "status":
         return commandStatus(values, ctx, io);
       case "doctor":
@@ -1530,7 +2059,7 @@ export async function run(argv, context = {}) {
       case "permissions":
         return commandPermissions(values, positionals, ctx, io);
       case "plugin":
-        return await commandPlugin(values, positionals, ctx, io, () =>
+        return await commandPluginForms(values, positionals, ctx, io, () =>
           sessionFor(values, ctx),
         );
       case "plugins":
@@ -1545,6 +2074,14 @@ export async function run(argv, context = {}) {
       io.err(`mca: ${error.message}`);
       io.err(USAGE);
       return 2;
+    }
+    if (error.code === "ABORT_ERR") {
+      io.err("Stopped.");
+      return 1;
+    }
+    if (error.code === "ABORTED" && io.dressed()) {
+      io.err(`Stopped. ${error.message}.`);
+      return 1;
     }
     io.err(`mca: ${error.message}${error.code ? ` [${error.code}]` : ""}`);
     return 1;

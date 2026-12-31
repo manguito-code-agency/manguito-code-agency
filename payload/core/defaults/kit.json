@@ -40,7 +40,11 @@
   },
   "budget": { "alwaysOnBytes": 12000, "hardCeilingBytes": 20000 },
   "rules": {
-    "workflow": { "lanes": false, "humanPlanMirror": true },
+    "workflow": {
+      "lanes": false,
+      "humanPlanMirror": true,
+      "maxAgents": 4
+    },
     "codingStandards": { "react": false },
     "git": {
       "branchPerTask": true,

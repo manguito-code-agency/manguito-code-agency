@@ -104,7 +104,7 @@ describe("doctor plugin-requires", posixOnly("tools"), () => {
     await addPlugin([mcp()], extra);
     const { lines, spawn } = await doctorLines();
     assert.deepEqual(lines, [
-      "OK   plugin-requires: gated: sign-in for connector example-http is checked in the harness; if you have not signed in: Claude Code: run /mcp in a new session and sign in to example-http",
+      "OK   plugin-requires: gated: sign-in for connector example-http is checked in your agent app; if you have not signed in: Claude Code: run /mcp in a new session and sign in to example-http",
     ]);
     assert.equal(spawn.calls.length, 0);
   });

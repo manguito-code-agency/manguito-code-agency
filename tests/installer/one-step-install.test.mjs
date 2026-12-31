@@ -77,8 +77,8 @@ describe("one question for every skill without an answer", () => {
         const prompt = answering(reply);
         const result = await ok([command], { confirm: prompt.confirm });
         assert.deepEqual(turnOn(prompt.questions), [BOTH_QUESTION]);
-        assert.match(result.out, /Impeccable's program downloads a binary/);
-        assert.match(result.out, /launch Chrome, fetch from a CDN/);
+        assert.match(result.out, /impeccable: downloads a binary/);
+        assert.match(result.out, /opens Chrome, loads files from jsDelivr/);
         assert.deepEqual(answers(), [answer, answer]);
         assert.deepEqual(scriptsThere(), [reply, reply]);
       });

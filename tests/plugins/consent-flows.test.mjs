@@ -143,7 +143,7 @@ describe("consent before a server starts", posixOnly("tools"), () => {
       args: [...imitation.args, "is", "mcp]"],
     });
     const done = await world.cli([...UPDATE, "--yes"]);
-    assert.match(done.out, /Skipped example/);
+    assert.match(done.out, /Kept example as it is/);
     assert.match(unwrapped(done.out), /\+ connector example-std/);
     assert.doesNotMatch(done.out, /Nothing changes|No change/);
     assert.equal(servers()["example-std"], undefined);

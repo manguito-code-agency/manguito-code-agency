@@ -7,6 +7,7 @@ import { defaultCoreDir } from "../compiler/kit.mjs";
 import { droppedHelpers, loadRoles } from "../compiler/roles.mjs";
 import { parseJsonObject } from "../json-object.mjs";
 import { compiledPlugins } from "./plugin-output.mjs";
+import { counted } from "../printable.mjs";
 
 function readText(ws, rel) {
   try {
@@ -90,5 +91,6 @@ export function checkPlugins(add, ctx) {
     problems = [error.message];
   }
   if (problems.length > 0) add("plugins", "warn", problems.join("; "));
-  else add("plugins", "ok", `${lock.plugins.length} plugin(s) compiled`);
+  else
+    add("plugins", "ok", `${counted(lock.plugins.length, "plugin")} compiled`);
 }

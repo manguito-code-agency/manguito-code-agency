@@ -35,8 +35,8 @@ describe("content", () => {
 
   const rows = [
     "manguito-code-agency 9.9.9",
-    "engine ~/.mca/engine",
-    "harnesses claude, antigravity",
+    "kit folder ~/.mca/engine",
+    "apps Claude Code, Antigravity",
     "roles 15 · skills 9",
     "claude opus · sonnet · haiku",
     "antigravity inherit · inherit · flash",
@@ -45,13 +45,15 @@ describe("content", () => {
     test(row, () => assert.ok(text.includes(row), text));
   }
 
-  test("the engine path is left alone outside home", () => {
-    const out = drawn(build({ env: { NO_COLOR: "1" } }), {
-      ...info,
-      enginePath: "/opt/engine",
+  for (const enginePath of ["/opt/engine", `${info.home}2/engine`]) {
+    test(`the engine path ${enginePath} is left alone outside home`, () => {
+      const out = drawn(build({ env: { NO_COLOR: "1" } }), {
+        ...info,
+        enginePath,
+      });
+      assert.ok(out.join("\n").includes(`kit folder ${enginePath}`));
     });
-    assert.ok(out.join("\n").includes("engine /opt/engine"));
-  });
+  }
 
   test("printed values lose control characters", () => {
     const out = drawn(build({ env: { NO_COLOR: "1" } }), {

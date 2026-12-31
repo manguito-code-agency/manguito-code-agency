@@ -472,6 +472,20 @@ function assertChoices({ name, choices }) {
   if (!valid) throw invalid(`plugin ${name} choices are not plain words`);
 }
 
+const SWITCH_STATES = new Set(["on", "wanted"]);
+
+function assertSwitches({ name, switches }) {
+  if (switches === undefined) return;
+  const valid =
+    switches !== null &&
+    typeof switches === "object" &&
+    !Array.isArray(switches) &&
+    Object.entries(switches).every(
+      ([key, value]) => PLUGIN_NAME_RE.test(key) && SWITCH_STATES.has(value),
+    );
+  if (!valid) throw invalid(`plugin ${name} switches are not valid`);
+}
+
 function assertPlugin(owned) {
   if (owned === null || typeof owned !== "object") {
     throw invalid("plugin entry is not an object");
@@ -489,6 +503,7 @@ function assertPlugin(owned) {
   assertPluginSource(owned);
   assertPluginFiles(owned);
   assertChoices(owned);
+  assertSwitches(owned);
 }
 
 function assertPlugins(plugins) {

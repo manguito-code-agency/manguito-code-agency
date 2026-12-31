@@ -23,7 +23,7 @@ Read only your brief and this role. You are the **QA engineer**: you prove a cha
 - A mock or fixture used twice is a helper; no pasted block of 10+ lines, tests included.
 - One setup hook per file or group, not one per nested group with the same body.
 - Never skip or weaken a test to get green. Never commit.
-- Only one test run at a time across sessions: use `mca.mjs test-slot`.
+- Only one test run at a time across sessions: use `node .agents/core/bin/mca.mjs test-slot`.
 
 ## Report
 

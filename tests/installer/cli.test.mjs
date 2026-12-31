@@ -24,9 +24,9 @@ test("init ends with the exact command that runs the kit CLI", async () => {
   assert.equal(result.code, 0, result.err);
   const shim = join(world.engine, "current", "bin", "mca.mjs");
   const lines = result.out.trimEnd().split("\n");
-  assert.ok(
-    lines.at(-1).startsWith(`Run the kit CLI with: node "${shim}" <command>`),
+  assert.equal(
     lines.at(-1),
+    `mca is not on your PATH. Where you read "mca <command>", type: node "${shim}" <command>`,
   );
   assert.ok(existsSync(shim));
   const status = spawnSync(process.execPath, [shim, "status"], {
@@ -39,7 +39,7 @@ test("init ends with the exact command that runs the kit CLI", async () => {
 
 test("a dry run does not print the run line", async () => {
   const result = await world.mca([...quiet, "--dry-run"]);
-  assert.doesNotMatch(result.out, /Run the kit CLI with/);
+  assert.doesNotMatch(result.out, /Where you read "mca <command>"/);
 });
 
 test("unknown commands are forwarded to the workspace's mca.mjs", async () => {

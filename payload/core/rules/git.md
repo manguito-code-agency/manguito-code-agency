@@ -2,17 +2,17 @@
 
 <!-- if rules.git.branchPerTask -->
 
-- One task is one branch, named for the task (`feat/<topic>`). Work in the main checkout; never create worktrees. Repos in `rules.git.directBranchRepos` may commit to their current branch.
+- One task is one branch, named for the task (`feat/<topic>`). Work in the main checkout; never create worktrees. Repos in `rules.git.directBranchRepos`, and any repo where the owner says so ("do it on main"), work and commit on their current branch.
 
 <!-- /if -->
 <!-- if rules.git.commitOnlyWhenAsked -->
 
-- Commit, push and open pull requests only when the owner asks: `/mca-checkpoint` ("checkpoint") for a local commit; `/mca-draft` ("make a draft") or `/mca-ship` ("ship it") for commit, push and pull request. Never bundle them into another request or start them on your own.
+- Commit, push and open pull requests only when the owner asks, in any words: `mca-checkpoint` for a local commit, `mca-draft` or `mca-ship` for more. Never bundle them into another request or start them on your own.
 
 <!-- /if -->
 <!-- if rules.git.manualTestGate -->
 
-- Build, stop, and reply `Ready for manual testing`, with how to test. Before the owner tests, only `/mca-checkpoint` or `/mca-draft`. `/mca-ship` or "ship it" says the test passed.
+- Build, stop, and reply `Ready for manual testing`, with how to test. Before the owner tests, only `mca-checkpoint` or `mca-draft`. Asking to ship says the test passed.
 
 <!-- /if -->
 <!-- if rules.git.conventionalCommits -->

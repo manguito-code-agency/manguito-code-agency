@@ -98,12 +98,16 @@ describe("an address that must be https or private", () => {
 
   test("an answer to the question is checked too", async () => {
     const said = [];
-    const asked = ["http://example.com", "r", "https://example.com"];
+    const asked = ["http://example.com", "https://example.com"];
     const settled = await settleRequirements(
       [{ name: "kit", requires: [GUARDED], harnesses: [], values: {} }],
       {
         platform: process.platform,
-        ui: { out: (line) => said.push(line), ask: async () => asked.shift() },
+        ui: {
+          out: (line) => said.push(line),
+          ask: async () => asked.shift(),
+          select: async () => "recheck",
+        },
       },
     );
     assert.match(said.join("\n"), /server: must use https/);

@@ -7,7 +7,7 @@ import { renameRetry } from "../fs-retry.mjs";
 import { parseFrontmatter } from "../frontmatter.mjs";
 import { explorerGrantText, isWanted, pluginItems } from "./contributions.mjs";
 import { changedPaths, readManifestText } from "./changes.mjs";
-import { applies, effectiveValues } from "./requires.mjs";
+import { applies, configProblem, effectiveValues } from "./requires.mjs";
 import { isWiredHook } from "./hook-events.mjs";
 import {
   GRANTED_CORE_ROLE,
@@ -203,10 +203,20 @@ function declaredScripts(manifest) {
   ];
 }
 
-function withoutHelp(requirement) {
+function without(requirement, dropped) {
   return Object.fromEntries(
-    Object.entries(requirement).filter(([key]) => key !== "help"),
+    Object.entries(requirement).filter(([key]) => key !== dropped),
   );
+}
+
+function assertDefaults(requires) {
+  for (const [at, item] of requires.entries()) {
+    if (item.kind !== "config" || item.default === undefined) continue;
+    const problem = configProblem(item, item.default);
+    if (problem !== null) {
+      throw refused(`requires[${at}].default ${problem}`);
+    }
+  }
 }
 
 function assertRoleUses(roleUses, roles) {
@@ -243,6 +253,7 @@ function contributionsOf(manifest, files) {
     (script) => !paths.includes(script),
   );
   if (missing !== undefined) throw refused(`${missing} is declared but absent`);
+  assertDefaults(manifest.requires);
   const contributions = {
     harnesses: manifest.harnesses,
     ...(manifest.systems !== undefined && { systems: manifest.systems }),
@@ -256,7 +267,10 @@ function contributionsOf(manifest, files) {
     roleUses: contributes.roleUses ?? {},
     commands: contributes.commands ?? {},
     provides: manifest.provides,
-    requires: manifest.requires.map(withoutHelp),
+    requires: manifest.requires.map((item) => without(item, "help")),
+    ...(manifest.afterInstall !== undefined && {
+      afterInstall: manifest.afterInstall,
+    }),
   };
   assertRoleUses(contributions.roleUses, contributions.roles);
   const loaded = new Set([
@@ -422,11 +436,14 @@ const REQUIREMENT_TEXT = {
     `asks you for ${item.key} (${valueRules(item).join(", ")}): ${quote(item.prompt)}`,
 };
 
-function valueRules({ type, choices, secure, max }) {
+function valueRules(item) {
+  const { type, choices, secure, max, generate } = item;
   return [
     type === "choice" ? `one of ${choices.join(", ")}` : `type ${type}`,
     ...(secure ? ["https only"] : []),
     ...(max === undefined ? [] : [`at most ${max} characters`]),
+    ...(item.default === undefined ? [] : [`usually ${quote(item.default)}`]),
+    ...(generate ? ["a random one unless you change it"] : []),
   ];
 }
 
@@ -442,7 +459,7 @@ function denyText({ name, deny, ...item }) {
   if (deny === undefined) return [];
   const tools = [...deny].sort(byName).join(", ");
   return [
-    `connector ${name}: your harness is told to refuse these tools: ${tools}${condition(item)}`,
+    `connector ${name}: your agent app is told to refuse these tools: ${tools}${condition(item)}`,
   ];
 }
 
@@ -508,6 +525,11 @@ function addedItems(contributions) {
     ...Object.entries(commands).map(
       ([name, script]) => `command ${name} runs ${script}`,
     ),
+    ...(contributions.afterInstall === undefined
+      ? []
+      : [
+          `command ${contributions.afterInstall} starts by itself when you install it in your own terminal`,
+        ]),
     ...Object.entries(provides).map(
       ([kind, value]) =>
         `${kind} provider (${value.jobs.join(", ")}) runs ${value.script}`,
@@ -605,7 +627,7 @@ export function consentLines(record, { description, leftOut, org, width }) {
     `  Source: ${record.repo}  ${shortRevision(record)}`,
     `  Trust: ${trustText(record, org)}`,
     `  License: ${licenseText(record.license)}`,
-    `  Harnesses: ${contributions.harnesses.join(", ")}`,
+    `  Apps: ${contributions.harnesses.join(", ")}`,
     ...(contributions.systems
       ? [`  Runs on: ${contributions.systems.join(", ")}`]
       : []),
@@ -637,8 +659,9 @@ function recorded({ contributions }) {
   const rest = { ...contributions };
   delete rest.ruleBytes;
   const { help } = rest;
+  const requires = rest.requires?.map((item) => without(item, "labels"));
   const helps = (rest.requires ?? []).map((_item, at) => help?.[at] ?? null);
-  return JSON.parse(JSON.stringify({ ...rest, help: helps }));
+  return JSON.parse(JSON.stringify({ ...rest, requires, help: helps }));
 }
 
 export function sameReview(owned, next) {
@@ -759,7 +782,7 @@ function reviewDiff(owned, next) {
   return [
     ...license,
     ...[
-      ["Harnesses", "harnesses"],
+      ["Apps", "harnesses"],
       ["Runs", "code"],
       ["Runs on", "systems"],
       ["What it adds", "added"],

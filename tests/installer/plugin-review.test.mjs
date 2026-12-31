@@ -35,6 +35,7 @@ import {
   unwrapped,
 } from "../helpers/plugin-fixture.mjs";
 import { setting } from "../helpers/requirement-world.mjs";
+import { ESC } from "../helpers/fake-terminal.mjs";
 import { DOWN, ENTER, screenTerminal } from "../helpers/screen-terminal.mjs";
 
 const INIT = ["init", "--yes", "--no-third-party", "--statusline", "off"];
@@ -333,7 +334,7 @@ describe("plugin review fixes", posixOnly("tools"), () => {
     assert.match(result.out, /nothing is installed for gone/);
   });
 
-  test("the summary names every need in full", async () => {
+  test("the details name every need in full", async () => {
     const names = ["transport", "workspace", "mcp-team", "one-more-setting"];
     publish("alpha", {
       ...connector("alpha-http"),
@@ -342,14 +343,15 @@ describe("plugin review fixes", posixOnly("tools"), () => {
         ...(at > 0 ? { when: { config: "transport", is: "x" } } : {}),
       })),
     });
-    const term = screenTerminal({ keys: [" ", ENTER], replies: ["n"] });
+    const term = screenTerminal({
+      lists: [[" ", ENTER], [" ", ENTER], [DOWN, DOWN, ENTER], [ESC]],
+      replies: ["n", "x", "x", "x", "x"],
+    });
     const result = await ok(["update"], term.extra);
     const summary = result.out.replace(/\n {8}/g, " ");
-    for (const key of names) assert.ok(summary.includes(`setting ${key}`), key);
-    assert.match(
-      summary,
-      /setting one-more-setting \(depending on your answers\)/,
-    );
+    for (const key of names) {
+      assert.ok(summary.includes(`asks you for ${key}`), key);
+    }
   });
 
   test("cancel writes nothing, removals and declines included", async () => {
@@ -362,16 +364,15 @@ describe("plugin review fixes", posixOnly("tools"), () => {
     await ok(["update", "--plugins", "alpha"], { interactive: false });
     const before = world.tree();
     const term = screenTerminal({
-      keys: [" ", DOWN, " ", DOWN, " ", ENTER],
-      reply: (question) => {
-        if (question.startsWith("Apply")) return "y";
-        if (question.startsWith("Install")) return "y";
-        return question.startsWith("[r]e-check") ? "c" : "a b";
-      },
+      lists: [
+        [" ", DOWN, " ", DOWN, " ", ENTER],
+        [DOWN, DOWN, ENTER],
+      ],
+      reply: (question) => (/^(Apply|Install)/.test(question) ? "y" : "a b"),
     });
     const result = await ok(["plugins"], term.extra);
     assert.match(result.out, /Plugins left as they were\./);
-    assert.ok(term.questions.some((q) => q.includes("[c]ancel all")));
+    assert.match(term.screens[1], /gamma: What now\?/);
     assert.deepEqual(installed(), ["alpha"]);
     assert.deepEqual(world.tree(), before);
   });
@@ -379,7 +380,7 @@ describe("plugin review fixes", posixOnly("tools"), () => {
   test("a no at the question is remembered", async () => {
     publish("alpha", { ...connector("alpha-http"), recommend: { tool: "gh" } });
     const term = screenTerminal({
-      reply: (question) => (question.startsWith("Install") ? "n" : "y"),
+      lists: [[" ", ENTER], [ENTER], [DOWN, ENTER]],
     });
     await ok(["update"], term.extra);
     assert.deepEqual(declined(), ["alpha"]);
@@ -452,7 +453,7 @@ describe("plugin review fixes", posixOnly("tools"), () => {
     rmSync(folder, { recursive: true });
     writeFileSync(folder, "mine\n");
     const term = screenTerminal({
-      keys: [" ", DOWN, " ", DOWN, " ", ENTER],
+      lists: [[" ", DOWN, " ", DOWN, " ", ENTER], [ENTER]],
     });
     const result = await run(["plugins"], term.extra);
     assert.equal(result.code, 1, result.out);

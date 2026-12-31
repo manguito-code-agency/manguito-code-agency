@@ -597,7 +597,7 @@ export async function installAuto(
       if (!(error instanceof InstallerError)) throw error;
       if (NETWORK_CODES.has(error.code)) {
         session.report.notice(
-          `Third-party skills skipped (${error.message}). Run mca skills add <name> later.`,
+          `Extra skills skipped (${error.message}). Run mca skills add <name> later.`,
         );
         return;
       }
@@ -1155,12 +1155,15 @@ async function updateOne(session, context) {
   if (update === null) return false;
   const { name } = update.item;
   const licence = askLicence ? update.licence : null;
+  const pinned = askLicence && update.base.held === true;
   if (licence !== null) print(`  ${licence.text}`);
-  const question =
-    licence === null ? `Update ${name}?` : `Update ${name} (${licence.text})?`;
-  const accepted = await confirm(question, {
+  const marks = [
+    ...(licence === null ? [] : [` (${licence.text})`]),
+    ...(pinned ? [` ${PINNED_NOTE}`] : []),
+  ].join("");
+  const accepted = await confirm(`Update ${name}${marks}?`, {
     kind: "skill-update",
-    explicit: licence !== null,
+    explicit: licence !== null || pinned,
   });
   if (!accepted) return false;
   return applyUpdate(session, update, licence?.license);

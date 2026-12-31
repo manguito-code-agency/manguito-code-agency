@@ -41,8 +41,10 @@ export function parseStatus(text) {
     if (raw.length < 4) continue;
     const x = raw[0];
     const y = raw[1];
-    entries.push({ x, y, path: raw.slice(3) });
+    const entry = { x, y, path: raw.slice(3) };
+    entries.push(entry);
     if (x === "R" || x === "C" || y === "R" || y === "C") at += 1;
+    if (x === "R" || y === "R") entry.from = parts[at];
   }
   return entries;
 }

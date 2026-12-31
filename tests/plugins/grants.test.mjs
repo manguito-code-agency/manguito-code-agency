@@ -85,7 +85,7 @@ describe("denied tools and explorer grants", posixOnly("tools"), () => {
     const done = await install();
     assert.match(
       unwrapped(done.out),
-      /connector sym: your harness is told to refuse these tools: edit_code\n/,
+      /connector sym: your agent app is told to refuse these tools: edit_code\n/,
     );
     assert.match(
       unwrapped(done.out),

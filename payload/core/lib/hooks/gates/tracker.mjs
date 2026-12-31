@@ -25,7 +25,7 @@ export const tracker = {
     const subject = count === 1 ? "1 update is" : `${count} updates are`;
     return {
       action: "warn",
-      message: `Tracker: ${subject} waiting to be sent. Tell the owner: /mca-issues pending lists them and /mca-issues send sends them.`,
+      message: `Tracker: ${subject} waiting to be sent. Tell the owner, and when they ask, show or send them with the mca-issues skill.`,
     };
   },
 };

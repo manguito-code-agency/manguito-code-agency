@@ -232,5 +232,5 @@ test("mca.mjs dispatches capture and lists it in usage", () => {
   assert.match(run().stderr, /^ {7}mca\.mjs capture <url\|file> --sizes/m);
   const bare = run("capture");
   assert.equal(bare.status, 2);
-  assert.match(bare.stderr, /capture takes one URL or report page/);
+  assert.match(bare.stderr, /capture takes one URL or HTML file/);
 });

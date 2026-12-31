@@ -97,6 +97,19 @@ const RELEASES = [
     ],
     offers: [],
   },
+  {
+    version: "0.3.8",
+    lines: [
+      "setup shows one summary with one Yes to all, in boxes; part by part asks one numbered box per part, with the details one key away; MCA_PLAIN=1 prints plain lines for a screen reader",
+      "setup offers to put mca on your PATH, so mca works in any folder; mca path on or off changes it later",
+      "mca settings changes any setup answer from a list, and mca plugin opens a list to add or remove plugins; no more editing kit.json by hand",
+      "the agent understands plain words, loose or misspelled: ship it, publish it, save my progress or súbelo work like the commands, and commit it on main is enough to work on main",
+      "/mca-tweak makes a small change in the chat, and /mca-swarm-it runs several agents at once when you say swarm it (up to 4, mca settings max-agents)",
+      "the guard asks less: harmless commands and longer phone sessions pass, looking at the phone with frame-trace does not ask, and neither does the kit's own check of a commit message",
+      "behaviour change: an agent session can no longer answer the permissions question; run mca permissions on in your own terminal",
+    ],
+    offers: [],
+  },
 ];
 
 function coreParts(version) {

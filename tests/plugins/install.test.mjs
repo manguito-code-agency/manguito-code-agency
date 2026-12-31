@@ -331,19 +331,26 @@ describe("mca plugin with a workspace", () => {
   });
 
   const answers = [
-    ["in-org, enter", EXAMPLE, "", /\[Y\/n\]$/, 0],
-    ["in-org, no", EXAMPLE, "n", /\[Y\/n\]$/, 1],
-    ["outside, enter", "acme/mca-plugin-example", "", /\[y\/N\]$/, 1],
-    ["outside, yes", "acme/mca-plugin-example", "y", /\[y\/N\]$/, 0],
+    ["in-org, enter", EXAMPLE, ["alerts", ""], 1, /\[Y\/n\]$/, 0],
+    ["in-org, no", EXAMPLE, ["alerts", "n"], 1, /\[Y\/n\]$/, 1],
+    ["outside, enter", "acme/mca-plugin-example", [""], 0, /\[y\/N\]$/, 1],
+    [
+      "outside, yes",
+      "acme/mca-plugin-example",
+      ["y", "alerts"],
+      0,
+      /\[y\/N\]$/,
+      0,
+    ],
   ];
-  for (const [name, repo, reply, hint, code] of answers) {
+  for (const [name, repo, replies, at, hint, code] of answers) {
     test(`asks before installing: ${name}`, async () => {
       publishExample(world, repo);
       const before = world.tree();
-      const prompt = scriptedPrompt([reply, "alerts"]);
+      const prompt = scriptedPrompt(replies);
       const done = await world.cli(["plugin", "add", repo], prompt.extra);
       assert.equal(done.code, code, done.err);
-      assert.match(prompt.questions[0], hint);
+      assert.match(prompt.questions[at], hint);
       if (code === 1) {
         assert.match(done.err, /Nothing was changed/);
         assert.deepEqual(world.tree(), before);
@@ -506,7 +513,7 @@ describe("mca plugin with a workspace", () => {
     );
     assert.match(skipped.out, /13 -> 17 bytes/);
     assert.match(skipped.out, /compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}/);
-    assert.match(skipped.out, /Skipped example/);
+    assert.match(skipped.out, /Kept example as it is/);
     assert.equal(world.plugins()[0].version, "0.1.0");
     const applied = await world.cli(["plugin", "update", "example"]);
     assert.equal(applied.code, 0, applied.err);
@@ -609,7 +616,7 @@ describe("mca plugin with a workspace", () => {
       publishServers("0.1.1", change);
       const skipped = await world.cli(["plugin", "update", "--yes"]);
       assert.match(unwrapped(skipped.out), shown);
-      assert.match(skipped.out, /Skipped example/);
+      assert.match(skipped.out, /Kept example as it is/);
       assert.equal(world.plugins()[0].version, "0.1.0");
     });
   }
@@ -643,7 +650,7 @@ describe("mca plugin with a workspace", () => {
       skipped.out,
       /\+ connector example-a runs: uvx pkg "with" SAFE=1/,
     );
-    assert.match(skipped.out, /Skipped example/);
+    assert.match(skipped.out, /Kept example as it is/);
   });
 
   test("the lock refuses a plugin record that names a foreign file", async () => {

@@ -114,7 +114,7 @@ for (const { mode, flags } of linkModes) {
     forgeFor(flags, "0.0.5", [world.ws]);
     const result = await world.mca([...quiet, ...flags]);
     assert.equal(result.code, 0, result.err);
-    assert.match(result.out, /not vouched by this release: 0\.0\.5/);
+    assert.match(result.out, /cannot verify: 0\.0\.5/);
     assert.notEqual(currentVersion(world.engine), "0.0.5");
   });
 }
@@ -187,7 +187,7 @@ test(
       assert.equal(isVouched(world.engine, "0.0.5", vouchedHashes()), false);
       const plan = await world.mca([...quiet, "--dry-run"]);
       assert.equal(plan.code, 0, plan.err);
-      assert.match(plan.out, /not vouched by this release: 0\.0\.5/);
+      assert.match(plan.out, /cannot verify: 0\.0\.5/);
       const doctor = await world.mca(["doctor"]);
       assert.match(doctor.out, /^FAIL +engine-drift/m);
       assert.match(doctor.out, /^FAIL +engine-vouched/m);
@@ -239,7 +239,7 @@ for (const { mode, flags } of linkModes) {
     const before = keyOf();
     const result = await world.mca([...quiet, ...flags]);
     assert.equal(result.code, 0, result.err);
-    assert.match(result.out, /lock key was replaced/);
+    assert.match(result.out, /key that signs install records was replaced/);
     assert.notDeepEqual(keyOf(), before);
     assert.deepEqual(
       listWorkspaces({ engineHome: world.engine, homedir: world.home }),
@@ -293,7 +293,7 @@ for (const { mode, flags } of linkModes) {
     writeFileSync(join(world.engine, "engine.json"), JSON.stringify(marker));
     const before = keyOf();
     const result = await world.mca([...quiet, ...flags]);
-    assert.match(result.out, /lock key was replaced/);
+    assert.match(result.out, /key that signs install records was replaced/);
     assert.notDeepEqual(keyOf(), before);
     assert.equal(existsSync(join(world.engine, "quarantine", "0.0.7")), true);
   });
@@ -314,7 +314,7 @@ test("MCA-93: the same unvouched versions rotate the key only once", async () =>
   await world.mca(quiet);
   const after = keyOf();
   const again = await world.mca(quiet);
-  assert.doesNotMatch(again.out, /lock key was replaced/);
+  assert.doesNotMatch(again.out, /key that signs install records was replaced/);
   assert.deepEqual(keyOf(), after);
 });
 
@@ -322,25 +322,28 @@ test("MCA-93: an engine with nothing unvouched keeps its key and registry", asyn
   await world.mca(quiet);
   const before = keyOf();
   const result = await world.mca(["upgrade"]);
-  assert.doesNotMatch(result.out, /lock key was replaced/);
+  assert.doesNotMatch(
+    result.out,
+    /key that signs install records was replaced/,
+  );
   assert.deepEqual(keyOf(), before);
 });
 
 const PLAN_LINE =
-  "Applying this replaces the engine's lock key and clears its workspace list; each workspace needs mca init once.";
+  "Going on replaces the key that signs install records and clears the workspace list; each workspace needs mca init once.";
 
 test("MCA-99: the init plan says what applying does before it asks", async () => {
   await plantUnvouched();
   const result = await world.mca([...quiet, "--dry-run"]);
   assert.match(result.out, new RegExp(PLAN_LINE));
-  assert.match(result.out, /not vouched by this release: 0\.0\.5/);
+  assert.match(result.out, /cannot verify: 0\.0\.5/);
 });
 
 for (const { mode, flags } of linkModes) {
   test(`MCA-99: the note names every cleared workspace, this one included, and the versions (${mode})`, async () => {
     const other = await plantUnvouched(flags);
     const result = await world.mca([...quiet, ...flags]);
-    assert.match(result.out, /Every workspace, this one included/);
+    assert.match(result.out, /every workspace, this one too/);
     assert.match(result.out, /0\.0\.5/);
     assert.ok(result.out.includes(realpathSync.native(other)));
     assert.ok(result.out.includes(realpathSync.native(world.ws)));
@@ -372,7 +375,7 @@ test("MCA-100: a local build says to use a separate engine for local checkouts",
   forgeVersion(world.engine, currentVersion(world.engine));
   const local = release("0.0.6", { local: true });
   const result = await world.mca(quiet, { packageRoot: local.dir });
-  assert.match(result.out, /lock key was replaced/);
+  assert.match(result.out, /key that signs install records was replaced/);
   assert.match(result.out, /MCA_ENGINE_HOME=<dir>/);
 });
 
@@ -382,6 +385,6 @@ test("MCA-93: upgrade over an unvouched current version rotates the key and says
   const before = keyOf();
   const result = await world.mca(["upgrade", "--yes"]);
   assert.equal(result.code, 0, result.err);
-  assert.match(result.out, /lock key was replaced/);
+  assert.match(result.out, /key that signs install records was replaced/);
   assert.notDeepEqual(keyOf(), before);
 });

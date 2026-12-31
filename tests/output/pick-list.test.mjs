@@ -301,13 +301,21 @@ describe("screen", () => {
     assert.equal(
       session.output.screen(),
       [
-        "Plugins",
-        "> [x] tracker - Keeps tickets in step",
-        "      ! licence: none  network  outside",
-        "  [-] helper",
-        "      not for this OS",
-        "1 of 2 ticked",
-        "up/down move  space toggle  a all  n none  enter confirm  q cancel  [+] [-] locked",
+        "",
+        `╭─ Plugins ${"─".repeat(56)}╮`,
+        ...[
+          "",
+          "> [x] tracker - Keeps tickets in step",
+          "      ! licence: none  network  outside",
+          "─".repeat(62),
+          "  [-] helper",
+          "      not for this OS",
+          "",
+        ].map((line) => `│  ${line.padEnd(62)}  │`),
+        `╰${"─".repeat(66)}╯`,
+        "  1 of 2 ticked",
+        "  up/down move  space toggle  a all  n none  enter apply",
+        "  esc stop  [+] [-] locked",
         "",
       ].join("\n"),
     );
@@ -319,6 +327,19 @@ describe("screen", () => {
     assert.ok(
       session.output.text().includes(`${ESC}[31m! licence: none${ESC}[0m`),
     );
+    await press(session, ENTER);
+  });
+
+  test("a long explanation wraps under its row and is never cut", async () => {
+    const detail = "adds a marked block to two shell files ".repeat(3).trim();
+    const session = open({
+      rows: [{ label: "path", detail }],
+      output: { columns: 30 },
+    });
+    const lines = session.output.screen().split("\n");
+    assert.ok(lines.every((line) => line.length <= 29));
+    const joined = lines.map((line) => line.trim()).join(" ");
+    assert.ok(joined.includes(detail), joined);
     await press(session, ENTER);
   });
 
@@ -355,6 +376,15 @@ describe("screen", () => {
     assert.match(session.output.screen(), /rows 24-30 of 30/);
     await press(session, DOWN);
     assert.match(session.output.screen(), /> \[ \] row0/);
+    await press(session, ENTER);
+  });
+
+  test("two terminal rows still show the current row", async () => {
+    const rows = [{ label: "row0" }, { label: "row1" }];
+    const session = open({ rows, output: { rows: 2 } });
+    assert.match(session.output.screen(), /> \[ \] row0/);
+    await press(session, DOWN);
+    assert.match(session.output.screen(), /> \[ \] row1/);
     await press(session, ENTER);
   });
 
@@ -468,7 +498,7 @@ describe("numbered fallback", () => {
         "      not for this OS",
         "4. [+] delta",
         "[+] [-] = locked",
-        "Numbers to toggle (e.g. 1 3), a = all, n = none, enter = done (q = cancel): ",
+        "Numbers to toggle (e.g. 1 3), a = all, n = none, enter = done (q = stop): ",
       ].join("\n"),
     );
   });

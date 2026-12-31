@@ -19,7 +19,7 @@ import { statusLineCommand } from "./statusline.mjs";
 
 export const TAG_LABELS = {
   command: "runs a command",
-  gate: "weakens a gate",
+  gate: "weakens a check",
   source: "changes a source or instructions",
   setting: "setting",
 };
@@ -276,7 +276,7 @@ export function reviewFolder({
 export function formatSurface(surface) {
   if (surface.items.length === 0) return [];
   return [
-    "Folder inputs you have not reviewed (settings and files that came with this folder):",
+    "Settings and files that came with this folder, not yet reviewed:",
     ...surface.items.map((item) => `  [${TAG_LABELS[item.tag]}] ${item.text}`),
   ];
 }

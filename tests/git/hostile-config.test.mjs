@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +16,7 @@ import { makeTempDir } from "../helpers/temp-dir.mjs";
 import { posixOnly } from "../helpers/platform.mjs";
 import { changedFiles } from "../../payload/core/lib/git/worktree.mjs";
 import { diffComments } from "../../payload/core/lib/hooks/diff.mjs";
+import { runReviewedCommand } from "../../payload/core/lib/state/cli.mjs";
 
 const roots = [];
 const worlds = [];
@@ -140,3 +142,52 @@ test(
     assert.equal(existsSync(plant.marker), false);
   },
 );
+
+const reviewed = (world, action) =>
+  runReviewedCommand([action, world.name, "--workspace", world.workspace], {
+    env: { MCA_HOOKS_DIR: makeTempDir("mca-hostile-record-") },
+    cwd: world.workspace,
+    write: () => {},
+    writeErr: () => {},
+  });
+
+const indexReads = [
+  ["reviewed start", (world) => reviewed(world, "start")],
+  ["reviewed check", (world) => reviewed(world, "check")],
+  ["git check --for checkpoint", (world) => world.check("checkpoint")],
+  [
+    "gate comments --diff",
+    (world) => diffComments({ repo: world.repo, cwd: world.workspace }),
+  ],
+];
+
+for (const [label, read] of indexReads) {
+  for (const hooks of [".git/hooks", ".githooks"]) {
+    test(
+      `${label} runs no hook from ${hooks}`,
+      posixOnly("shell scripts"),
+      () => {
+        const world = makeGitWorld();
+        worlds.push(world);
+        const plant = planter();
+        world.task();
+        putFile(
+          world.repo,
+          `${hooks}/post-index-change`,
+          `#!/bin/sh\nexec "${plant.script}"\n`,
+        );
+        chmodSync(join(world.repo, hooks, "post-index-change"), 0o755);
+        world.git("config", "core.hooksPath", hooks);
+        world.put("a.mjs", "export const a = 1;\n");
+        const touch = (at) => utimesSync(join(world.repo, "README.md"), at, at);
+        touch(1_700_000_000);
+        rawGit(world.repo, "diff", "HEAD");
+        assert.equal(existsSync(plant.marker), true, "the plant must fire");
+        rmSync(plant.marker);
+        touch(1_600_000_000);
+        read(world);
+        assert.equal(existsSync(plant.marker), false);
+      },
+    );
+  }
+}

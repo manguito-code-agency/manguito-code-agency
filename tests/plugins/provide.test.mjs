@@ -24,7 +24,7 @@ import { stageProviderError } from "../../payload/core/lib/plugins/provider-erro
 import { fakeChild } from "../helpers/fake-spawn.mjs";
 import { makeSandbox } from "../helpers/installer-fixture.mjs";
 import { posixOnly } from "../helpers/platform.mjs";
-import { screenTerminal } from "../helpers/screen-terminal.mjs";
+import { DOWN, ENTER, screenTerminal } from "../helpers/screen-terminal.mjs";
 import { engineCore, providerWorld } from "../helpers/provider-world.mjs";
 
 const PENDING = ".agents/state/tracker/pending";
@@ -596,23 +596,21 @@ describe("two notify providers", posixOnly("tools"), () => {
   });
 
   test("mca plugins asks once and remembers", async () => {
-    const asked = [];
-    const term = () =>
-      screenTerminal({
-        reply: (question) => {
-          asked.push(question);
-          return "ping";
-        },
-      });
+    const screens = [];
     for (const round of [1, 2]) {
+      const term = screenTerminal({ lists: [[ENTER], [DOWN, ENTER]] });
       const done = await world.cli(["plugins"], {
         fetch: world.listing,
-        ...term().extra,
+        ...term.extra,
       });
       assert.equal(done.code, 0, `${round}: ${done.err}`);
+      screens.push(...term.screens.slice(1));
     }
-    assert.equal(asked.length, 1);
-    assert.match(asked[0], /More than one plugin provides notify: 1\) /);
+    assert.equal(screens.length, 1);
+    assert.match(
+      screens[0],
+      /Which plugin should the kit use for phone pings\?/,
+    );
     assert.deepEqual(world.json(".agents/kit.json").plugins.providers, {
       notify: "ping",
     });

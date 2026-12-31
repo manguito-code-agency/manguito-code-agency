@@ -108,20 +108,21 @@ The file is `mca-plugin.json` in the plugin root. `payload/core/lib/plugins/mani
 
 Unknown keys are refused at every level.
 
-| Key           | Required | Value                                                                                                 |
-| ------------- | -------- | ----------------------------------------------------------------------------------------------------- |
-| `schema`      | yes      | `1`                                                                                                   |
-| `name`        | yes      | Lowercase letters, digits and `-`, at most 40. Not `mca`, `mca-*` or a Windows device name.           |
-| `version`     | yes      | `x.y.z`, equal to the release tag without its `v`.                                                    |
-| `minKit`      | yes      | `x.y.z`, the oldest kit release that can install the plugin.                                          |
-| `harnesses`   | yes      | `claude`, `antigravity`, or both.                                                                     |
-| `description` | no       | One line of at most 160 characters, shown before install.                                             |
-| `license`     | no       | A licence identifier. The consent screen marks a missing or unusual one.                              |
-| `recommend`   | no       | One predicate. Without it the plugin is never pre-ticked.                                             |
-| `systems`     | no       | Any of `macos`, `linux`, `windows`. Absent means all of them. See [The list](#the-list).              |
-| `requires`    | no       | Up to 32 requirements.                                                                                |
-| `contributes` | no       | `roles`, `rules`, `pathRules`, `skills`, `connectors`, `hooks`, `repoWrites`, `commands`, `roleUses`. |
-| `provides`    | no       | `tracker`, `notify`.                                                                                  |
+| Key            | Required | Value                                                                                                 |
+| -------------- | -------- | ----------------------------------------------------------------------------------------------------- |
+| `schema`       | yes      | `1`                                                                                                   |
+| `name`         | yes      | Lowercase letters, digits and `-`, at most 40. Not `mca`, `mca-*` or a Windows device name.           |
+| `version`      | yes      | `x.y.z`, equal to the release tag without its `v`.                                                    |
+| `minKit`       | yes      | `x.y.z`, the oldest kit release that can install the plugin.                                          |
+| `harnesses`    | yes      | `claude`, `antigravity`, or both.                                                                     |
+| `description`  | no       | One line of at most 160 characters, shown before install.                                             |
+| `license`      | no       | A licence identifier. The consent screen marks a missing or unusual one.                              |
+| `recommend`    | no       | One predicate. Without it the plugin is never pre-ticked.                                             |
+| `systems`      | no       | Any of `macos`, `linux`, `windows`. Absent means all of them. See [The list](#the-list).              |
+| `requires`     | no       | Up to 32 requirements.                                                                                |
+| `contributes`  | no       | `roles`, `rules`, `pathRules`, `skills`, `connectors`, `hooks`, `repoWrites`, `commands`, `roleUses`. |
+| `provides`     | no       | `tracker`, `notify`.                                                                                  |
+| `afterInstall` | no       | `setup`, from kit 0.3.8. See [After the install](#after-the-install).                                 |
 
 ### `recommend`
 
@@ -139,14 +140,24 @@ A predicate is an object with exactly one key. The kit evaluates it locally befo
 
 ### `requires`
 
-| `kind`   | Keys                        | Meaning                                                                                                                                                                        |
-| -------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tool`   | `name`, `versionArg`, `min` | The kit runs `<name> <versionArg>` and compares the first `x.y[.z]` with `min`. `versionArg`: `--version`, `-version`, `version`, `-v`.                                        |
-| `auth`   | `name`, `check`             | `check` is an argument list whose first entry is the `name` of a `tool` requirement. Exit 0 means signed in.                                                                   |
-| `mcp`    | `connector`                 | `connector` is one the plugin contributes. The sign-in lives in the harness and happens after the install; the kit cannot check it.                                            |
-| `config` | `key`, `prompt`, `type`     | `type`: `choice` (with `choices`), `slug`, `url`, `email`, `text`. `max` optionally limits the length; `secure: true` on a `url` asks for https. The value is stored per user. |
+| `kind`   | Keys                        | Meaning                                                                                                                                                                                                                                |
+| -------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tool`   | `name`, `versionArg`, `min` | The kit runs `<name> <versionArg>` and compares the first `x.y[.z]` with `min`. `versionArg`: `--version`, `-version`, `version`, `-v`.                                                                                                |
+| `auth`   | `name`, `check`             | `check` is an argument list whose first entry is the `name` of a `tool` requirement. Exit 0 means signed in.                                                                                                                           |
+| `mcp`    | `connector`                 | `connector` is one the plugin contributes. The sign-in lives in the harness and happens after the install; the kit cannot check it.                                                                                                    |
+| `config` | `key`, `prompt`, `type`     | `type`: `choice` (with `choices`), `slug`, `url`, `email`, `text`. `max` optionally limits the length; `secure: true` on a `url` asks for https. Optional `labels`, `default` and `generate`, see below. The value is stored per user. |
 
 `secure` is allowed on `url` only and is off by default. With it an `http` address is accepted only for `localhost`, a private IPv4 address (`127.*`, `10.*`, `172.16.*` to `172.31.*`, `192.168.*`) or an IPv6 loopback or unique local address (`[::1]`, `[fc00::/7]`). A host name is not looked up, so any other name needs https. The value is checked when it is given: as a flag, as an answer or from the stored file.
+
+A `config` requirement may also carry these, from kit 0.3.8. An earlier kit refuses them as unknown keys, so set `minKit` to `0.3.8` or newer.
+
+| Key        | Value                                                                                                                                                                                                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `labels`   | `choice` only: `{ "<choice>": "<one line, at most 80 characters>" }`, shown beside each choice in the picker.                                                                                                                                                             |
+| `default`  | The usual value; it must be valid for the setting. A `choice` picker lists it first and marks it. A setting of another type is not asked: it is shown with the others like it and one picker offers to use or change them.                                                |
+| `generate` | `true`, on `slug` or `text` without a `default`, with no `max` below 32: a random value, `mca-` and 20 characters from `abcdefghjkmnpqrstuvwxyz23456789` (no `i`, `l`, `o`, `0` or `1`, so it is easy to type on a phone). It is shown and can be changed like a default. |
+
+Without a person nothing is filled in: a `default` or a random value is used only after you have seen it.
 
 Every kind also takes `os` (a list of `darwin`, `linux`, `win32`) and `when: { "config": "<key>", "is": "<value>" }`. A `config` requirement may only depend on a `config` listed before it.
 
@@ -289,6 +300,8 @@ The plugin name is the manifest `name`; by convention the repository is `mca-plu
 | `mca plugin update [name]`                        | For each newer release tag, shows what changes and asks.                                        |
 | `mca plugin remove <name>`                        | Deletes the files the install wrote; files edited or added by hand move to `.agents/.removed/`. |
 
+In a terminal, and without `--yes`, a name is optional: `mca plugin` shows the list of `mca plugins`, `add` lists the plugins that are not installed, `remove` the installed ones (untick to remove), and `update` the ones with a newer release, all ticked (untick to keep one as it is). Without a terminal, `mca plugin`, `add` and `remove` print the usage and exit 2, and `update` updates every plugin as before.
+
 - `@ref` is a release tag or a full 40-character commit; a branch is refused. Without it the newest `vX.Y.Z` tag is installed. A local path must be a git repository; without `@ref` its `HEAD` commit is installed.
 - A repository counts as inside the organization only when GitHub's answer for it names that owner in `full_name`, and a commit only when the repository's tag listing has it on a release tag `vX.Y.Z`; any other commit, a pull request's included, is outside and the screen says it is on no release. Inside, the question defaults to yes and `--yes` installs. A repository named under the organization that GitHub cannot be asked about (rate limit, no network, server error) is not installed, and the line says when to try again. Anything else, including a local path and another source GitHub cannot confirm, defaults to no, the question says `from OUTSIDE the <org> organization`, and `--yes` also needs `--trust-plugin`.
 - `--trust-plugin` works only from your own terminal, and the guard asks before an agent runs `mca plugin add|update|remove`, `mca plugins`, or `init` and `update` with `--plugins` or `--trust-plugin`.
@@ -323,6 +336,17 @@ With `--plugins`, a plugin that is left out (a clash, an unmet need, a missing s
 - `mca plugin remove` and `mca uninstall` take everything out again; files you edited move to `.agents/.removed/`;
 - providers run through `mca.mjs provide` ([`provides`](#provides)).
 
+### After the install
+
+Installing finishes the job when you answer in your own terminal. Under `--yes`, without a terminal and in an agent's session, nothing below happens and the old output stays, plus one line for the pings.
+
+- A plugin that provides `notify` turns on `gates.notify.enabled`. The kit holds that fixed table itself: a plugin cannot name a setting. The consent screen says so before you answer.
+  - The setting stays off, and you are told why, when `gates.notify.command` is set.
+  - In a folder with settings you have not reviewed, the wish is kept in the signed lock and applied once you accept them in `mca init`.
+  - Without you at the keyboard, the line names the command: `mca plugin update <name>`, which asks and turns the pings on.
+- Removing the plugin turns off what its install turned on. It stays on when it was on before, when another installed plugin provides `notify`, or when you have since set your own command.
+- `afterInstall: "setup"` starts the plugin's `setup` command after the install. It needs `contributes.commands.setup`, and a kit of 0.3.8, so set `minKit` to it. Ctrl-C stops the setup and keeps the plugin.
+
 ### Hooks and commands
 
 Each hook becomes its own harness entry that runs `.agents/core/bin/mca.mjs plugin-hook --plugin <p> --hook <id>`, so a slow or broken plugin never holds back the kit's own hooks.
@@ -352,7 +376,9 @@ A script gets your environment without loader variables (`NODE_OPTIONS`, `NODE_P
 - `tool` runs `<name> <versionArg>` and `auth` runs its `check` list. Exit 0 is needed for both.
 - `mcp` cannot be checked, and the server the plugin brings does not exist before the install, so nothing is asked about it. After the install, and after an update that adds or changes that server, the kit prints once how to sign in. `mca doctor` and `mca.mjs plugin <name> test` repeat the step, since the kit cannot see whether you did it.
 
-For an unmet requirement the kit prints its `help` for this system (or harness), never runs it, and asks `[r]e-check / [s]kip this plugin / [c]ancel all:`. Skip drops that plugin and the others go on. Cancel, or three unusable answers, writes nothing for any plugin.
+A `choice` setting is a picker: arrows and enter, or numbered rows where the terminal cannot read single keys, where the number or the name works and `q` stops. For an unmet requirement the kit prints its `help` for this system (or harness), never runs it, and offers `Check again` (`Answer again` for a setting), `Skip this plugin` and `Stop, change nothing`; in numbered rows `r`, `s` and `c` work too. Skip drops that plugin and the others go on. Stop, closing a picker, or three unusable numbered answers writes nothing for any plugin.
+
+Each answer is kept as you give it, in `<plugin>.answers.json` beside the settings file, with the same checks and mode 0600, because a topic or a webhook address works like a password. After a stop or a failure the kept answer is the marked choice or the text enter takes. The file is removed when the plugin is installed or updated, and after 7 days: the next time the kit reads kept answers, or never if you install nothing again. No kept answer is used without a person.
 
 Without a person (`--yes`, or no terminal) nothing is asked. A plugin you named with an unmet requirement refuses the whole run and lists every missing one. `mca plugin update` without a name skips such a plugin, keeps the installed version and goes on. An `mcp` requirement counts as unmet here, because nobody would read the sign-in step: add such a plugin in your own terminal without `--yes`.
 

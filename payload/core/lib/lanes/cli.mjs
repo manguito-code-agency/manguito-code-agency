@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { resolveWorkspace } from "../compiler/workspace.mjs";
+import { noteLanded } from "../hooks/gates/checklist-session.mjs";
 import { stripUnprintable } from "../printable.mjs";
 import { dropLane } from "./drop.mjs";
 import { landLane, leftBackups, listed } from "./land.mjs";
@@ -35,6 +36,7 @@ const ACTIONS = {
     run(request, deps) {
       const { main, changed, links } = landLane(request, deps);
       const from = `${request.repo}-${request.lane}`;
+      noteLanded(deps.env, main, changed);
       if (changed.length === 0) return [`nothing to land from ${from}`];
       return [
         `landed ${changed.length} file(s) from ${from} into ${main}:`,

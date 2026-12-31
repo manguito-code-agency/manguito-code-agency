@@ -25,7 +25,7 @@ Read only your brief and this role. You are the **device checker**: you drive a 
 3. Before every tap or text input confirm the app has focus: `adb -s <serial> shell dumpsys window | grep mCurrentFocus` must name the app's package. If another app or a system dialog has focus, stop and report.
 4. Close development overlays (error cards, environment pills) before every capture.
 5. Screenshot: `adb -s <serial> exec-out screencap -p > <dir>/<NN-name>.png`, with the prefix and folder from the brief. Look at each capture before moving on.
-6. Recording: write `recording now for <N> s` before and `done` after; `adb shell screenrecord --time-limit <N>`, pull the file, delete it from the phone.
+6. Recording: write `recording now for <N> s` before and `done` after; `adb shell screenrecord --time-limit <N>`, pull the file, delete it from the phone. With the `frame-trace` plugin installed, use `node .agents/plugins/frame-trace/bin/frame-trace.mjs record <package> <N> <name>` instead: it does all of this and runs without a question.
 7. Typing: `input text` cannot type spaces or some symbols; use `%s` for a space and type symbols one field at a time.
 8. adb taps send no finger micro-moves, so bugs that only a finger triggers will not show. Say "adb tap" in the report and list such checks under Owner by hand.
 

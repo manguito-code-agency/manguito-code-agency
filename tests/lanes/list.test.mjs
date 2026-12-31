@@ -93,10 +93,10 @@ test(
   "doctor lanes: none, one open, one old, one whose base left main",
   withLaneWorld((world) => {
     assert.deepEqual(doctor(world), [
-      { id: "lanes", status: "ok", message: "0 open lane(s)" },
+      { id: "lanes", status: "ok", message: "0 open lanes" },
     ]);
     world.open("one");
-    assert.equal(doctor(world)[0].message, "1 open lane(s)");
+    assert.equal(doctor(world)[0].message, "1 open lane");
     const [old] = doctor(world, Date.now() + 8 * DAY);
     assert.equal(old.status, "warn");
     assert.match(old.message, /alpha one is older than 7 days/);

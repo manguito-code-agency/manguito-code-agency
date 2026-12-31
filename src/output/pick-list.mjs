@@ -1,93 +1,24 @@
-import { createInterface, emitKeypressEvents } from "node:readline";
-import { PassThrough } from "node:stream";
+import { createInterface } from "node:readline";
+import { box, boxWidth, isBoxed } from "./box.mjs";
+import { keyLoop, rawModeAvailable } from "./key-loop.mjs";
+import { paletteOf } from "./palette.mjs";
+import { clipped, divided } from "./question-box.mjs";
 import { createTerminal } from "./terminal.mjs";
+import { afterTypedAhead } from "./type-ahead.mjs";
+import { cut, pack, textWidth, windowOf, wrapped } from "./text-width.mjs";
 
-const ESC = String.fromCharCode(27);
-const HIDE_CURSOR = `${ESC}[?25l`;
-const SHOW_CURSOR = `${ESC}[?25h`;
-const ERASE_BELOW = `${ESC}[J`;
-const SIGNALS = ["SIGINT", "SIGTERM"];
+export { rawModeAvailable };
+
 const INDENT = "      ";
+const BOXED_FROM = 12;
+const PADDED_FROM = 16;
 const PROMPT =
-  "Numbers to toggle (e.g. 1 3), a = all, n = none, enter = done (q = cancel): ";
+  "Numbers to toggle (e.g. 1 3), a = all, n = none, enter = done (q = stop): ";
 
-const ZERO_WIDTH = /[\p{Mn}\p{Me}\p{Cf}]/u;
-const WIDE =
-  /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}\p{Extended_Pictographic}\p{Regional_Indicator}]/u;
-
-export function rawModeAvailable({
-  input = process.stdin,
-  output = process.stdout,
-  env = process.env,
-} = {}) {
-  return (
-    input?.isTTY === true &&
-    typeof input.setRawMode === "function" &&
-    createTerminal({ stream: output, env }).tty
-  );
-}
-
-function charWidth(char) {
-  if (ZERO_WIDTH.test(char)) return 0;
-  return WIDE.test(char) ? 2 : 1;
-}
-
-function textWidth(text) {
-  return [...text].reduce((sum, char) => sum + charWidth(char), 0);
-}
-
-function sliceToWidth(text, room) {
-  let used = 0;
-  let out = "";
-  for (const char of text) {
-    used += charWidth(char);
-    if (used > room) break;
-    out += char;
-  }
-  return out;
-}
-
-function cut(text, room, ellipsis) {
-  if (textWidth(text) <= room) return text;
-  if (room <= ellipsis.length) return sliceToWidth(text, room);
-  return sliceToWidth(text, room - ellipsis.length) + ellipsis;
-}
-
-function chunks(text, room) {
-  const out = [];
-  let rest = text;
-  while (rest) {
-    const part = sliceToWidth(rest, room) || [...rest][0];
-    out.push(part);
-    rest = rest.slice(part.length);
-  }
-  return out;
-}
-
-function pack(pieces, room, style = (piece) => piece.text) {
-  const lines = [];
-  let used = 0;
-  for (const piece of pieces) {
-    for (const text of chunks(piece.text, room)) {
-      const width = textWidth(text);
-      const shown = style({ ...piece, text });
-      if (lines.length && used + 2 + width <= room) {
-        lines[lines.length - 1] += `  ${shown}`;
-        used += 2 + width;
-      } else {
-        lines.push(shown);
-        used = width;
-      }
-    }
-  }
-  return lines;
-}
-
-function createView(rows, { title, output, env, platform }) {
-  const term = createTerminal({ stream: output, env, platform });
+function createView(rows, { title, input, output, env, platform }) {
+  const term = createTerminal({ stream: output, input, env, platform });
   const ellipsis = term.unicode ? "…" : "...";
-  const clean = (value) =>
-    term.printable(String(value ?? "").replace(/\s+/g, " "));
+  const { clean } = term;
   const items = rows.map((row) => ({
     row,
     label: clean(row.label),
@@ -101,7 +32,10 @@ function createView(rows, { title, output, env, platform }) {
     ticked: row.ticked === true,
   }));
 
-  const room = () => Math.max(8, (output.columns || 80) - 1);
+  const columns = () => output.columns || 80;
+  let framed = false;
+  const room = () =>
+    Math.max(8, framed ? boxWidth(columns()) - 6 : columns() - 1);
   const boxOf = ({ locked, ticked }) => {
     if (locked) return ticked ? "[+]" : "[-]";
     return ticked ? "[x]" : "[ ]";
@@ -115,15 +49,16 @@ function createView(rows, { title, output, env, platform }) {
 
   const renderItem = (item, lead, current) => {
     const head = cut(`${lead}${boxOf(item)} ${item.label}`, room(), ellipsis);
-    const left = room() - textWidth(head) - 3;
-    const detail =
-      item.detail && left > ellipsis.length
-        ? ` - ${term.dim(cut(item.detail, left, ellipsis))}`
-        : "";
+    const fits =
+      textWidth(item.detail) <= room() - textWidth(head) - 3 && item.detail;
+    const detail = fits ? ` - ${term.dim(item.detail)}` : "";
+    const under = fits
+      ? []
+      : wrapped(item.detail, room() - INDENT.length).map(term.dim);
     const tags = pack(item.tags, room() - INDENT.length, tagStyle);
     return [
       `${current ? term.bold(head) : head}${detail}`,
-      ...tags.map((line) => INDENT + line),
+      ...[...under, ...tags].map((line) => INDENT + line),
     ];
   };
 
@@ -135,6 +70,11 @@ function createView(rows, { title, output, env, platform }) {
     room,
     renderItem,
     wrapWords,
+    title: clean(title),
+    columns,
+    frameRows(on) {
+      framed = on;
+    },
     header: () => (title ? wrapWords(clean(title)) : []),
     setAll(ticked) {
       for (const item of items) if (!item.locked) item.ticked = ticked;
@@ -154,13 +94,15 @@ async function numberedPick(view, { input, output }) {
   const write = (line) => output.write(`${line}\n`);
   const width = String(items.length).length;
   const print = () => {
-    for (const line of view.header()) write(line);
-    items.forEach((item, index) => {
+    const rows = items.flatMap((item, index) => {
       const lead = `${String(index + 1).padStart(width)}. `;
-      for (const line of view.renderItem(item, lead, false)) write(line);
+      return view.renderItem(item, lead, false);
     });
-    if (items.some((item) => item.locked)) write("[+] [-] = locked");
-    output.write(PROMPT);
+    const legend = items.some((item) => item.locked)
+      ? ["[+] [-] = locked"]
+      : [];
+    const lines = [...view.header(), ...rows, ...legend];
+    output.write(`${lines.map((line) => `${line}\n`).join("")}${PROMPT}`);
   };
   const toggle = (answer) => {
     const tokens = [...new Set(answer.split(/[\s,]+/).filter(Boolean))];
@@ -208,9 +150,9 @@ async function numberedPick(view, { input, output }) {
   }
 }
 
-function rawPick(view, { input, output, signals }) {
-  if (input.readableEnded) return Promise.resolve(cancelled());
+function rawPick(view, io) {
   const { items, term } = view;
+  const { output } = io;
   const inspectable = items.some((item) => item.row.onInspect);
   const help = [
     "up/down move",
@@ -218,201 +160,123 @@ function rawPick(view, { input, output, signals }) {
     "a all",
     "n none",
     ...(inspectable ? ["i inspect"] : []),
-    "enter confirm",
-    "q cancel",
+    "enter apply",
+    "esc stop",
     ...(items.some((item) => item.locked) ? ["[+] [-] locked"] : []),
   ].join("  ");
 
   let cursor = 0;
   let top = 0;
-  let drawn = [];
   let mode = "list";
 
-  const windowOf = (blocks, height) => {
-    const fits = (from, to) =>
-      blocks.slice(from, to + 1).flat().length <= height;
-    top = Math.min(top, cursor);
-    while (top < cursor && !fits(top, cursor)) top += 1;
-    while (top > 0 && fits(top - 1, blocks.length - 1)) top -= 1;
-    let end = top;
-    while (end + 1 < blocks.length && fits(top, end + 1)) end += 1;
-    return [top, end];
-  };
+  const palette = paletteOf(term);
+  const pointer = `${palette.mango(">")} `;
 
   const frame = () => {
     const limit = Math.max(1, (output.rows || 24) - 1);
+    const boxed = isBoxed(term, view.columns()) && limit >= BOXED_FROM;
+    const pad = limit >= PADDED_FROM;
+    const head = { title: view.title, tone: "question", pad };
+    const width = boxWidth(view.columns());
+    const chrome = boxed ? box(term, width, head, []).length : 0;
+    view.frameRows(boxed);
     const blocks = items.map((item, index) => {
       const current = index === cursor;
-      return view.renderItem(item, current ? "> " : "  ", current);
+      const [first, ...rest] = view.renderItem(
+        item,
+        current ? "> " : "  ",
+        current,
+      );
+      return [current ? first.replace("> ", pointer) : first, ...rest];
     });
-    const header = view.header();
+    const header = boxed ? [] : view.header();
     const count = items.filter((item) => item.ticked).length;
     const footerOf = (range) =>
       [`${count} of ${items.length} ticked${range}`, help]
         .flatMap(view.wrapWords)
-        .map(term.dim);
+        .map((line) => palette.label(boxed ? `  ${line}` : line));
     const longest = `  rows ${items.length}-${items.length} of ${items.length}`;
+    const gap = boxed && pad ? [""] : [];
     const height = Math.max(
       1,
-      limit - header.length - footerOf(longest).length,
+      limit - gap.length - chrome - header.length - footerOf(longest).length,
     );
-    const [from, to] = windowOf(blocks, height);
+    const apart = pad
+      ? divided(term, blocks, { room: view.room(), height: Infinity })
+      : blocks;
+    const [from, to] = windowOf(apart, height, { top, cursor });
+    top = from;
     const partial = from > 0 || to < items.length - 1;
     const range = partial
       ? `  rows ${from + 1}-${to + 1} of ${items.length}`
       : "";
-    const list = blocks
-      .slice(from, to + 1)
-      .flat()
-      .slice(0, height);
-    return [...header, ...list, ...footerOf(range)].slice(0, limit);
+    const shown = [...apart.slice(from, to), blocks[to]].flat();
+    const list = clipped({ ...term, width: view.room() }, shown, height);
+    if (limit === 1) return list;
+    const body = boxed
+      ? [...gap, ...box(term, width, head, list)]
+      : [...header, ...list];
+    return clipped(term, [...body, ...footerOf(range)], limit);
   };
 
-  const erase = () => {
-    if (!drawn.length) return;
-    const columns = output.columns || 80;
-    const up = drawn.reduce(
-      (sum, width) => sum + Math.max(1, Math.ceil(width / columns)),
-      0,
-    );
-    output.write(`\r${ESC}[${up}A${ERASE_BELOW}`);
-    drawn = [];
+  const inspect = async (row, screen) => {
+    mode = "busy";
+    try {
+      screen.erase();
+      await row.onInspect(row);
+      if (screen.done()) return;
+      output.write(term.dim("Press any key to return to the list.\n"));
+      mode = "inspected";
+    } catch (error) {
+      screen.fail(error);
+    }
   };
 
-  const draw = () => {
-    const lines = frame();
-    erase();
-    output.write(lines.map((line) => `${line}\n`).join(""));
-    drawn = lines.map((line) => textWidth(term.printable(line)));
+  const move = (step) => {
+    cursor = (cursor + step + items.length) % items.length;
+  };
+  const actions = {
+    up: () => move(-1),
+    down: () => move(1),
+    space: () => {
+      const item = items[cursor];
+      if (!item.locked) item.ticked = !item.ticked;
+    },
+    a: () => view.setAll(true),
+    n: () => view.setAll(false),
+  };
+  const confirm = (screen) => screen.finish(view.result());
+  const cancel = (screen) => screen.finish(cancelled());
+  const commands = {
+    return: confirm,
+    enter: confirm,
+    escape: cancel,
+    q: cancel,
+    i: (screen) => {
+      const { row } = items[cursor];
+      if (row.onInspect) inspect(row, screen);
+    },
   };
 
-  return new Promise((resolve, reject) => {
-    const keys = new PassThrough();
-    const wasRaw = input.isRaw === true;
-    const wasFlowing = input.readableFlowing === true;
-    let done = false;
+  const onKey = (key, screen) => {
+    if (mode === "busy") return;
+    if (mode === "inspected") {
+      mode = "list";
+      return screen.draw();
+    }
+    if (key.ctrl) return;
+    if (Object.hasOwn(commands, key.name)) return commands[key.name](screen);
+    if (!Object.hasOwn(actions, key.name)) return;
+    actions[key.name]();
+    screen.draw();
+  };
 
-    const forward = (chunk) => keys.write(chunk);
-    const onResize = () => guard(() => mode === "list" && draw());
-    const onEnd = () => finish(cancelled());
-    const onError = (error) => fail(error);
-    const onSignal = (signal) => {
-      finish(cancelled());
-      signals.kill(signals.pid, signal);
-    };
-    const signalHandlers = SIGNALS.map((signal) => [
-      signal,
-      () => onSignal(signal),
-    ]);
-
-    const restore = () => {
-      if (done) return false;
-      done = true;
-      input.off("data", forward);
-      input.off("end", onEnd);
-      input.off("error", onError);
-      output.off?.("resize", onResize);
-      for (const [signal, handler] of signalHandlers) {
-        signals.off(signal, handler);
-      }
-      signals.off("exit", restore);
-      keys.removeAllListeners("keypress");
-      try {
-        input.setRawMode(wasRaw);
-        if (!wasFlowing) input.pause();
-      } finally {
-        output.write(SHOW_CURSOR);
-      }
-      return true;
-    };
-    const settle = (deliver, value) => {
-      try {
-        if (restore()) deliver(value);
-      } catch (error) {
-        reject(error);
-      }
-    };
-    const finish = (value) => settle(resolve, value);
-    const fail = (error) => settle(reject, error);
-    const guard = (action) => {
-      try {
-        action();
-      } catch (error) {
-        fail(error);
-      }
-    };
-
-    const inspect = async (row) => {
-      mode = "busy";
-      try {
-        erase();
-        await row.onInspect(row);
-        if (done) return;
-        output.write(term.dim("Press any key to return to the list.\n"));
-        mode = "inspected";
-      } catch (error) {
-        fail(error);
-      }
-    };
-
-    const move = (step) => {
-      cursor = (cursor + step + items.length) % items.length;
-    };
-    const actions = {
-      up: () => move(-1),
-      down: () => move(1),
-      space: () => {
-        const item = items[cursor];
-        if (!item.locked) item.ticked = !item.ticked;
-      },
-      a: () => view.setAll(true),
-      n: () => view.setAll(false),
-    };
-    const confirm = () => finish(view.result());
-    const cancel = () => finish(cancelled());
-    const commands = {
-      return: confirm,
-      enter: confirm,
-      escape: cancel,
-      q: cancel,
-      i: () => {
-        const { row } = items[cursor];
-        if (row.onInspect) inspect(row);
-      },
-    };
-
-    const onKey = (text, key = {}) =>
-      guard(() => {
-        if (done) return;
-        if (key.ctrl && key.name === "c") return onSignal("SIGINT");
-        if (mode === "busy") return;
-        if (mode === "inspected") {
-          mode = "list";
-          return draw();
-        }
-        if (key.ctrl) return;
-        if (Object.hasOwn(commands, key.name)) return commands[key.name]();
-        if (!Object.hasOwn(actions, key.name)) return;
-        actions[key.name]();
-        draw();
-      });
-
-    guard(() => {
-      for (const [signal, handler] of signalHandlers) {
-        signals.on(signal, handler);
-      }
-      signals.on("exit", restore);
-      emitKeypressEvents(keys);
-      keys.on("keypress", onKey);
-      input.setRawMode(true);
-      input.on("data", forward);
-      input.on("end", onEnd);
-      input.on("error", onError);
-      output.on?.("resize", onResize);
-      input.resume();
-      output.write(HIDE_CURSOR);
-      draw();
-    });
+  return keyLoop(io, {
+    term,
+    frame,
+    onKey,
+    cancelled,
+    redraws: () => mode === "list",
   });
 }
 
@@ -428,9 +292,12 @@ export async function pickList(
   } = {},
 ) {
   if (!rows.length) return { cancelled: false, picked: [] };
-  const view = createView(rows, { title, output, env, platform });
+  const view = createView(rows, { title, input, output, env, platform });
   const io = { input, output, signals };
-  return rawModeAvailable({ input, output, env })
-    ? rawPick(view, io)
-    : numberedPick(view, io);
+  return afterTypedAhead(input, signals, (release) => {
+    if (!rawModeAvailable({ input, output, env }))
+      return numberedPick(view, io);
+    release();
+    return rawPick(view, io);
+  });
 }

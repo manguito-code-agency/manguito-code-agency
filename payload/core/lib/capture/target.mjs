@@ -19,6 +19,12 @@ export function allowsRequest(address) {
   return NETWORK_SCHEMES.has(protocol) && isLoopbackHost(hostname);
 }
 
+export const allowsOrigin = (origin) => (address) => {
+  if (!URL.canParse(address)) return false;
+  const parsed = new URL(address);
+  return INLINE_SCHEMES.has(parsed.protocol) || parsed.origin === origin;
+};
+
 export function loopbackUrl(target) {
   const refuse = (reason) => {
     throw new UsageError(`URL refused: ${reason}`);

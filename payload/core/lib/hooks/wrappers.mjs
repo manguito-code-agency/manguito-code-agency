@@ -59,6 +59,7 @@ function writesUnseenPaths(words) {
 }
 
 const SUDO = {
+  runsAnother: true,
   assign: true,
   endOptions: true,
   options: {
@@ -172,6 +173,7 @@ const BASE_WRAPPERS = {
   script: SCRIPT,
   sudoedit: { ...SUDO, edits: true },
   doas: {
+    runsAnother: true,
     endOptions: true,
     options: {
       "-u": VALUE,
@@ -445,6 +447,7 @@ const BASE_WRAPPERS = {
     },
   },
   xargs: {
+    runsAnother: true,
     endOptions: true,
     stdinArguments: true,
     replace: ["-I", "-J", "-i", "--replace"],
@@ -501,7 +504,7 @@ const BASE_WRAPPERS = {
 
 const KEYWORD_WRAPPERS = {
   builtin: { endOptions: true, options: {} },
-  eval: { endOptions: true, evalLine: true, options: {} },
+  eval: { runsAnother: true, endOptions: true, evalLine: true, options: {} },
 };
 
 export const WRAPPERS = { ...BASE_WRAPPERS, ...KEYWORD_WRAPPERS };

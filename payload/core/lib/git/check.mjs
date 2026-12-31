@@ -11,11 +11,15 @@ import {
   evaluateMessage,
   fixedExample,
 } from "./commit-rules.mjs";
+import { recallBase, rememberBase } from "./last-base.mjs";
 import {
+  baseIsUnclear,
   currentBranch,
   isBranchName,
   isRepoKey,
+  orderBranches,
   refExists,
+  remoteBranches,
   remoteDefaultBranch,
   remoteFor,
   runGit,
@@ -49,8 +53,10 @@ const IN_PROGRESS = [
 ];
 const MAX_COMMITS = 200;
 const MAX_LISTED = 5;
+const MAX_BRANCHES = 8;
 const LOCAL_ONLY = ["checkpoint"];
 const GATED = ["ship"];
+const REMEMBERS = ["draft", "ship"];
 
 function result(verdict, check, detail, more = []) {
   return { verdict, check, detail: stripUnprintable(detail), more };
@@ -125,10 +131,32 @@ function readSettings(kit, key) {
   };
 }
 
-function resolveBase({ repo, override, settings, remote }) {
-  if (override !== null) return override;
-  if (settings.configuredBase !== "") return settings.configuredBase;
-  return remoteDefaultBranch(repo, remote);
+function endsWithoutPullRequest({ settings, branch, fallback }) {
+  if (!settings.direct || branch === null) return false;
+  return branch === fallback || settings.protectedNames.includes(branch);
+}
+
+function resolveBase(request) {
+  const { mode, workspace, key, repo, override, settings, remote, branch } =
+    request;
+  const known = override ?? (settings.configuredBase || null);
+  if (known !== null) return { base: known, guarded: known, choices: [] };
+  const fallback = remoteDefaultBranch(repo, remote);
+  const open = { base: fallback, guarded: fallback, choices: [] };
+  if (
+    LOCAL_ONLY.includes(mode) ||
+    endsWithoutPullRequest({ settings, branch, fallback })
+  ) {
+    return open;
+  }
+  const names = remoteBranches(repo, remote);
+  if (!baseIsUnclear(fallback, names)) return open;
+  const last = recallBase(workspace, key, names);
+  if (last !== null && last !== branch) {
+    return { base: last, guarded: last, choices: [], recalled: true };
+  }
+  const choices = orderBranches(names, fallback).slice(0, MAX_BRANCHES);
+  return { base: null, guarded: fallback, choices };
 }
 
 function inProgressCheck(repo) {
@@ -144,7 +172,14 @@ function inProgressCheck(repo) {
   );
 }
 
-function branchCheck({ mode, branch, base, settings }) {
+function branchCheck({ mode, branch, base, settings, agreed }) {
+  if (agreed !== null && branch !== null && agreed !== branch) {
+    return result(
+      "refuse",
+      "branch",
+      `the owner agreed to ${agreed}, but the repo is on ${branch}; ask which one they mean`,
+    );
+  }
   if (branch === null) {
     return result(
       "refuse",
@@ -164,16 +199,26 @@ function branchCheck({ mode, branch, base, settings }) {
     );
   }
   if (settings.direct) {
-    return result("ok", "branch", `${branch} (direct branch repo)`);
+    const why = agreed === null ? "direct branch repo" : "the owner said so";
+    return result("ok", "branch", `${branch} (${why})`);
   }
   return result(
     "refuse",
     "branch",
-    `${branch} is protected or the base branch; on the owner's yes run: git switch -c <type>/<topic>`,
+    `${branch} is protected or the base branch; when the owner's words already say to work on ${branch}, rerun with --on ${branch}; else ask them one question: on ${branch}, or a new branch (git switch -c <type>/<topic>)`,
   );
 }
 
-function baseCheck({ mode, base }) {
+function unknownBase(choices) {
+  const listed =
+    choices.length === 0
+      ? "no branches of the remote are known here (run git fetch); ask the owner for the branch"
+      : `ask the owner which of these the pull request goes into: ${choices.join(", ")}`;
+  return `unknown; ${listed}, then rerun with --base <name>; the owner can save it with mca settings`;
+}
+
+function baseCheck({ mode, base, choices, recalled }) {
+  if (recalled) return result("ok", "base", `${base} (as last time)`);
   if (base !== null) return result("ok", "base", base);
   if (LOCAL_ONLY.includes(mode)) {
     return result(
@@ -182,11 +227,7 @@ function baseCheck({ mode, base }) {
       "unknown; only the protected branch names were checked",
     );
   }
-  return result(
-    "refuse",
-    "base",
-    "unknown; set rules.git.pr.base (or rules.git.pr.baseByRepo) or pass --base",
-  );
+  return result("refuse", "base", unknownBase(choices));
 }
 
 function remoteCheck({ repo, remote }) {
@@ -342,7 +383,14 @@ function worktreeChecks({ mode, repo, workspace, base, remote, settings }) {
   return checks;
 }
 
-export function runChecks({ workspace, repo, mode, kit, baseOverride = null }) {
+export function runChecks({
+  workspace,
+  repo,
+  mode,
+  kit,
+  baseOverride = null,
+  agreed = null,
+}) {
   const settings = readSettings(kit, repo.key);
   if (settings.problems.length > 0) {
     return settings.problems.map((problem) =>
@@ -350,12 +398,17 @@ export function runChecks({ workspace, repo, mode, kit, baseOverride = null }) {
     );
   }
   const branch = currentBranch(repo.dir);
+  if (agreed !== null && agreed === branch) settings.direct = true;
   const remote = remoteFor(repo.dir, branch);
-  const base = resolveBase({
+  const { base, guarded, choices, recalled } = resolveBase({
+    mode,
+    workspace,
+    key: repo.key,
     repo: repo.dir,
     override: baseOverride,
     settings,
     remote,
+    branch,
   });
   const context = {
     mode,
@@ -363,12 +416,15 @@ export function runChecks({ workspace, repo, mode, kit, baseOverride = null }) {
     workspace,
     branch,
     base,
+    choices,
+    recalled,
     remote,
     settings,
+    agreed,
     kit,
   };
   const checks = [
-    branchCheck(context),
+    branchCheck({ ...context, base: guarded }),
     baseCheck(context),
     inProgressCheck(repo.dir),
   ];
@@ -378,6 +434,19 @@ export function runChecks({ workspace, repo, mode, kit, baseOverride = null }) {
     checks.push(messagesCheck(context));
   }
   if (mode !== "checkpoint" && base !== null) checks.push(behindCheck(context));
+  const answered =
+    REMEMBERS.includes(mode) &&
+    baseOverride !== null &&
+    settings.configuredBase === "";
+  if (answered && !hasRefusal(checks)) {
+    rememberBase({
+      workspace,
+      key: repo.key,
+      repo: repo.dir,
+      remote,
+      base: baseOverride,
+    });
+  }
   return checks;
 }
 

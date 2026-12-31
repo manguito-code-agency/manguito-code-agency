@@ -16,11 +16,31 @@ import {
   unwrittenRules,
 } from "../installer/plugin-unwire.mjs";
 import { InstallerError } from "../installer/confine.mjs";
+import {
+  PLUGIN_ALLOW_NOTE,
+  dropPluginRules,
+  followPluginRules,
+  pluginRunsUnasked,
+} from "../installer/permissions.mjs";
+import { readPermissionsCatalog } from "../installer/stacks.mjs";
+import { select } from "../output/select.mjs";
+import { afterTypedAhead } from "../output/type-ahead.mjs";
+import {
+  byPerson,
+  finishSwitches,
+  offerSwitches,
+  releaseSwitches,
+  runSetups,
+  setupHint,
+  startsSetup,
+  tellSwitches,
+} from "./finish-install.mjs";
 import { assertCurrentVouched, withLock } from "../installer/engine.mjs";
 import { createGitFetcher, validateRepo } from "../installer/git-fetch.mjs";
 import {
   effectiveKit,
   loadDefaults,
+  permissionsSetting,
   readKitConfig,
 } from "../installer/manifest.mjs";
 import { isSealed, unsealedInputs } from "../installer/surface.mjs";
@@ -31,7 +51,7 @@ import {
   MANIFEST_LIMITS,
   parseManifest,
 } from "../../payload/core/lib/plugins/manifest.mjs";
-import { isUnprintable } from "../../payload/core/lib/printable.mjs";
+import { counted, isUnprintable } from "../../payload/core/lib/printable.mjs";
 import {
   PluginError,
   changedFiles,
@@ -58,7 +78,10 @@ import {
   ownServerNotes,
 } from "../../payload/core/lib/plugins/compile.mjs";
 import {
+  forgetAnswers,
+  keepAnswers,
   pluginConfigPath,
+  readKeptAnswers,
   readPluginConfig,
   stagePluginConfig,
 } from "../../payload/core/lib/plugins/config-store.mjs";
@@ -95,7 +118,7 @@ const URL_BASE = "https://github.com/";
 const DEPS = { writeLock, moveAside, pruneEmpty };
 const UNREVIEWED =
   "Not active yet: settings in this folder changed since the last mca init; run mca init to review them.";
-const NEW_SESSION = "Open a new session so the harness loads it.";
+const NEW_SESSION = "Start a new chat in your agent to load your plugins.";
 const UNCHECKED = {
   REGISTRY_RATE_LIMIT: "GitHub's limit for unsigned requests is used up",
   REGISTRY_OFFLINE: "GitHub could not be reached",
@@ -147,24 +170,146 @@ export function toolbox(ctx, io, openWorkspace) {
 
 export async function reply(tools, question) {
   const { ctx, io } = tools;
-  const reader = createInterface(
-    ctx.prompt ?? { input: process.stdin, output: process.stdout },
-  );
-  try {
-    const shown = question.split("\n").map(io.term.printable).join("\n");
-    return await reader.question(`${shown} `);
-  } finally {
-    reader.close();
-  }
+  const streams = ctx.prompt ?? {
+    input: process.stdin,
+    output: process.stdout,
+  };
+  return afterTypedAhead(streams.input, ctx.signals, async () => {
+    const reader = createInterface(streams);
+    try {
+      const shown = question.split("\n").map(io.term.printable).join("\n");
+      return await reader.question(`${shown} `);
+    } finally {
+      reader.close();
+    }
+  });
 }
 
-export async function ask(tools, question, defaultYes) {
+export function choose(tools, question) {
+  const { ctx } = tools;
+  return select(question, {
+    ...ctx.prompt,
+    env: ctx.env,
+    platform: ctx.platform,
+    signals: ctx.signals,
+  });
+}
+
+export function guidedUi(tools) {
+  const now = () => (tools.ctx.now ?? Date.now)();
+  return {
+    out: tools.io.out,
+    ask: (question) => reply(tools, question),
+    select: (question) => choose(tools, question),
+    stopLabel: tools.stopLabel,
+    kept: (name) => readKeptAnswers(name, place(tools), now()),
+    keep: (name, values) => keepAnswers(name, values, place(tools), now()),
+  };
+}
+
+const YES_WORDS = new Set(["y", "yes"]);
+const ALL_WORDS = new Set(["a", "all"]);
+const YES_HINTS = new Map([
+  [true, "[Y/n]"],
+  [false, "[y/N]"],
+]);
+
+export async function ask(tools, question, defaultYes, { covered } = {}) {
   const { ctx, io } = tools;
   if (!io.interactive) return false;
-  if (ctx.confirm) return io.confirm(question);
-  const hint = defaultYes ? "[Y/n]" : "[y/N]";
-  const word = (await reply(tools, `${question} ${hint}`)).trim().toLowerCase();
-  return word === "" ? defaultYes : word === "y" || word === "yes";
+  if (ctx.confirm) {
+    return io.confirm(question, covered ? { kind: "plugin" } : undefined);
+  }
+  const more = covered === true && io.ownTerminal;
+  if (more && io.acceptedAll()) {
+    io.out(`${question} yes (all)`);
+    return true;
+  }
+  const hint = YES_HINTS.get(defaultYes);
+  const shown = more ? hint.replace("]", "/a]") : hint;
+  const word = (await reply(tools, `${question} ${shown}`))
+    .trim()
+    .toLowerCase();
+  if (more && ALL_WORDS.has(word)) {
+    io.acceptAll();
+    return true;
+  }
+  return word === "" ? defaultYes : YES_WORDS.has(word);
+}
+
+export const asksOnce = (tools, options) =>
+  byPerson(tools.io, options) && tools.io.prompter !== null;
+
+export const agreementUi = (tools, deferred) => ({
+  ...guidedUi(tools),
+  usual: tools.io.acceptedAll(),
+  deferred: (name) => deferred.add(name),
+  ...(tools.io.held && {
+    hold: (name, lines) => tools.io.held.set(name, lines),
+  }),
+});
+
+export async function settleSettings(tools, wanted, ui) {
+  const settings = wanted.requires.filter((item) => item.kind === "config");
+  const settled = await settleRequirements(
+    [{ ...wanted, requires: settings }],
+    { ...place(tools), spawn: tools.ctx.spawn, ui },
+  );
+  if (settled.outcome === "cancelled") return { cancelled: true };
+  return { values: settled.ready[0]?.values };
+}
+
+const joined = (names) =>
+  names.length === 1
+    ? names[0]
+    : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+const agreeRows = (settings, details) => [
+  { value: "yes", label: "Yes", aliases: ["y"] },
+  { value: "no", label: "No", aliases: ["n"] },
+  ...(settings
+    ? [{ value: "change", label: "Change the settings", aliases: ["change"] }]
+    : []),
+  ...(details
+    ? [{ value: "show", label: "Show every detail first", aliases: ["show"] }]
+    : []),
+];
+
+async function changeSettings(tools, items, deferred) {
+  for (const item of items.filter(({ wanted }) => deferred.has(wanted.name))) {
+    const ui = guidedUi(tools);
+    const settings = item.wanted.requires.filter(
+      (requirement) => requirement.kind === "config",
+    );
+    const settled = await settleRequirements(
+      [{ ...item.wanted, values: {}, requires: settings }],
+      { ...place(tools), spawn: tools.ctx.spawn, ui, changing: true },
+    );
+    if (settled.outcome === "cancelled") return false;
+    item.values = settled.ready[0]?.values ?? item.values;
+  }
+  return true;
+}
+
+export async function agreeInstall(tools, items, deferred, briefs = new Map()) {
+  if (items.length === 0 || tools.io.acceptedAll()) return true;
+  const told = items.flatMap(({ wanted }) => briefs.get(wanted.name) ?? []);
+  const question = `Install ${joined(items.map(({ wanted }) => wanted.name))}?`;
+  if (deferred.size + told.length === 0) return ask(tools, question, true);
+  const rows = agreeRows(deferred.size > 0, told.length > 0);
+  const note = told.flatMap((brief) => brief.note);
+  for (;;) {
+    const choice = await choose(tools, { title: question, note, rows });
+    if (choice === "show") {
+      for (const line of told.flatMap((brief) => brief.details)) {
+        tools.io.out(line);
+      }
+      continue;
+    }
+    if (choice === null) return null;
+    if (choice !== "change") return choice === "yes";
+    if (!(await changeSettings(tools, items, deferred))) return false;
+  }
 }
 
 function uncheckedError(org, fullName, error) {
@@ -304,9 +449,14 @@ function activation(session, io) {
   }
 }
 
-function activateOrNote(session, io) {
+function activate(session, platform) {
+  followPluginRules(session, { platform });
+  activatePlugins(session);
+}
+
+function activateOrNote(session, io, platform) {
   try {
-    activatePlugins(session);
+    activate(session, platform);
     return true;
   } catch (error) {
     io.out(`Note: the rest could not be refreshed: ${error.message}`);
@@ -314,26 +464,30 @@ function activateOrNote(session, io) {
   }
 }
 
-function changeDeps(session, io, { previous, next }) {
+function changeDeps(session, io, { previous, next, platform }) {
   const active = activation(session, io);
   const left = [];
   if (previous === undefined) {
-    const activate = active ? activatePlugins : undefined;
-    return { active, left, deps: { ...DEPS, activate } };
+    const wire = active ? (current) => activate(current, platform) : undefined;
+    return { active, left, deps: { ...DEPS, activate: wire } };
   }
   const gone = droppedBy(session.ws, previous, next);
   const owned = ownedSettings(session, gone);
-  const activate = (current) => {
+  const unwire = (current) => {
     let activated = false;
-    if (active && next === null) activated = activateOrNote(current, io);
-    else if (active) {
-      activatePlugins(current);
+    if (active && next === null) {
+      activated = activateOrNote(current, io, platform);
+    } else if (active) {
+      activate(current, platform);
       activated = true;
+    }
+    if (next === null && !activated) {
+      dropPluginRules(current, previous.name, { platform });
     }
     left.push(...takeOut(current, gone, owned, { activated, pruneEmpty }));
     writeLock(current);
   };
-  return { active, left, deps: { ...DEPS, activate } };
+  return { active, left, deps: { ...DEPS, activate: unwire } };
 }
 
 function assertGone(name, left) {
@@ -351,7 +505,11 @@ function report(session, io) {
       ({ path, reason }) => `Skipped ${path}: ${reason}`,
     ),
   );
-  for (const line of lines) io.out(io.term.printable(line));
+  for (const line of lines) {
+    const shown = io.term.printable(line);
+    if (io.notes) io.notes.push(shown);
+    else io.out(shown);
+  }
 }
 
 function reportUnwritten(session, io, record) {
@@ -481,7 +639,8 @@ function reconfigure(tools, { previous, values }) {
     const session = tools.openWorkspace();
     assertUnmoved(session, previous.name, previous);
     const next = withChoices(previous, values);
-    const change = changeDeps(session, tools.io, { previous, next });
+    const { platform } = tools.ctx;
+    const change = changeDeps(session, tools.io, { previous, next, platform });
     reconfigurePlugin(session, next, change.deps);
     report(session, tools.io);
     reportUnwritten(session, tools.io, next);
@@ -494,10 +653,17 @@ function store(tools, fetched, { previous, values }) {
   return locked(tools.openWorkspace(), () => {
     const session = tools.openWorkspace();
     assertUnmoved(session, record.name, previous);
-    const chosen = withChoices(record, values);
-    const change = changeDeps(session, tools.io, { previous, next: chosen });
+    const { switches } = session.manifest.pluginGet(record.name) ?? {};
+    const kept = switches ? { ...record, switches } : record;
+    const chosen = withChoices(kept, values);
+    const change = changeDeps(session, tools.io, {
+      previous,
+      next: chosen,
+      platform: tools.ctx.platform,
+    });
     const content = { record: chosen, files: verified.files };
     storePlugin(session, content, change.deps);
+    releaseSwitches(session, tools.io);
     report(session, tools.io);
     reportUnwritten(session, tools.io, chosen);
     return change;
@@ -607,7 +773,8 @@ export function noteUnused(tools, given, name) {
   );
 }
 
-export function printConsent(tools, record, { description, leftOut }) {
+export function printConsent(tools, record, options) {
+  const { description, leftOut, person } = options;
   const lines = consentLines(record, {
     description,
     leftOut,
@@ -615,6 +782,19 @@ export function printConsent(tools, record, { description, leftOut }) {
     width: screenWidth(tools.io.term.columns),
   });
   for (const line of [...lines, ...notWiredLines(record)]) tools.io.out(line);
+  tellUnasked(tools, record);
+  if (person) tellSwitches(tools, record);
+}
+
+export function tellUnasked(tools, record) {
+  const session = tools.openWorkspace();
+  if (!inOrganization(record) || readKitConfig(session.ws) === null) return;
+  const kit = effectiveKit(session.ws, session.payloadRoot);
+  if (permissionsSetting(kit) !== "on") return;
+  if (kit.harnesses?.claude?.enabled !== true) return;
+  const catalog = readPermissionsCatalog(session.payloadRoot);
+  if (!pluginRunsUnasked(catalog, record.name)) return;
+  tools.io.out(`  Permissions: ${PLUGIN_ALLOW_NOTE} (${record.name}).`);
 }
 
 function signInTargets(contributions, values, platform) {
@@ -651,11 +831,6 @@ export function printSignIn(tools, { name, fetched, previous }, values) {
     screenWidth(tools.io.term.columns),
   );
   for (const line of shown) tools.io.out(line);
-}
-
-export function printSetupHint(io, { name, contributions }) {
-  if (contributions.commands.setup === undefined) return;
-  io.out(`Next: node .agents/core/bin/mca.mjs plugin ${name} setup`);
 }
 
 export function place(tools) {
@@ -705,7 +880,8 @@ function switchedLines(tools, record, previous, values) {
 
 async function accepts(tools, record, { yes }) {
   const question = installQuestion("Update", record, tools.registry.org);
-  return yes || (await ask(tools, question, inOrganization(record)));
+  const trusted = inOrganization(record);
+  return yes || (await ask(tools, question, trusted, { covered: trusted }));
 }
 
 function switchApproval(tools, options) {
@@ -719,7 +895,7 @@ function switchApproval(tools, options) {
     for (const line of lines) tools.io.out(line);
     if (await accepts(tools, record, options)) return true;
     tools.io.out(
-      `Skipped ${name}; nothing was changed (answer in your own terminal, or add --yes)`,
+      `Kept ${name} as it is; nothing was changed (answer in your own terminal, or add --yes)`,
     );
     return false;
   };
@@ -758,12 +934,10 @@ async function settle(tools, candidates, options) {
     ...place(tools),
     approve: switchApproval(tools, { ...options, wanted }),
     spawn: ctx.spawn,
-    ui: guided
-      ? { out: io.out, ask: (question) => reply(tools, question) }
-      : null,
+    ui: guided ? guidedUi(tools) : null,
   });
   if (settled.outcome === "cancelled") {
-    throw new PluginError("ABORTED", "Cancelled; nothing was changed");
+    throw new PluginError("ABORTED", "Stopped; nothing was changed");
   }
   if (!guided) {
     for (const item of [...settled.refused, ...settled.skipped]) {
@@ -822,8 +996,25 @@ export function commit(tools, wanted, values) {
     throw error;
   }
   staged?.commit();
+  forgetAnswers(name, place(tools));
   assertGone(name, change.left);
   return change.active;
+}
+
+async function agreed(tools, wanted) {
+  const deferred = new Set();
+  const settled = await settleSettings(
+    tools,
+    wanted,
+    agreementUi(tools, deferred),
+  );
+  const item = { wanted, values: settled.values };
+  const going =
+    !settled.cancelled &&
+    settled.values !== undefined &&
+    (await agreeInstall(tools, [item], deferred));
+  if (!going) throw new PluginError("ABORTED", "Nothing was changed");
+  return { ...wanted, values: item.values };
 }
 
 async function add(tools, spec, options) {
@@ -852,9 +1043,11 @@ async function add(tools, spec, options) {
     );
   }
   assertCompatible(tools, fetched, values);
+  const person = byPerson(io, options);
   printConsent(tools, record, {
     description: verified.manifest.description,
     leftOut: verified.leftOut,
+    person,
   });
   tellOwnServers(tools, record, { ...storedValues(tools, record), ...values });
   const trusted = inOrganization(record);
@@ -864,8 +1057,10 @@ async function add(tools, spec, options) {
       `Not from ${registry.org}: add --trust-plugin to install it without asking`,
     );
   }
+  const together = trusted && asksOnce(tools, options);
   const question = installQuestion("Install", record, registry.org);
-  const accepted = options.yes || (await ask(tools, question, trusted));
+  const accepted =
+    options.yes || together || (await ask(tools, question, trusted));
   if (!accepted) {
     throw new PluginError(
       "ABORTED",
@@ -874,25 +1069,57 @@ async function add(tools, spec, options) {
         : "Nothing was changed; read the list above, then rerun with --yes",
     );
   }
-  const wanted = candidate(fetched, {
+  let wanted = candidate(fetched, {
     values: withStored(tools, record, values),
     named: true,
   });
+  if (together) wanted = await agreed(tools, wanted);
   const { ready } = await settle(tools, [wanted], options);
   if (ready.length === 0) {
     throw new PluginError(
       "ABORTED",
-      `Skipped ${record.name}; nothing was changed`,
+      `Left out ${record.name}; nothing was changed`,
     );
   }
   assertCompatible(tools, fetched, ready[0].values);
   const active = commit(tools, wanted, ready[0].values);
   recordDeclined(tools.openWorkspace, { drop: [record.name] });
-  const hint = active ? ` ${NEW_SESSION}` : "";
-  io.out(`Installed ${record.name} ${record.version}.${hint}`);
+  io.out(`Installed ${record.name} ${record.version}.`);
+  if (active) io.out(NEW_SESSION);
+  finishSwitches(tools, record.name, person);
   printSignIn(tools, wanted, ready[0].values);
-  printSetupHint(io, record);
+  if (!startsSetup(record, person, active)) setupHint(io, record);
+  else await runSetups(tools, [record.name]);
   return 0;
+}
+
+async function hasNewerRelease(tools, owned) {
+  try {
+    const repo = owned.repo.startsWith(URL_BASE)
+      ? owned.repo.slice(URL_BASE.length)
+      : null;
+    if (repo !== null) validateRepo(repo);
+    const source =
+      repo === null ? localSource(tools, owned.repo) : { target: { repo } };
+    const newest = newestRelease(await tools.fetcher.tags(source.target));
+    if (newest === null) return null;
+    const next = newest.tag.slice(1);
+    return compareVersions(next, owned.version) > 0 ? next : null;
+  } catch (error) {
+    const known =
+      error instanceof InstallerError || error instanceof PluginError;
+    if (!known) throw error;
+    return null;
+  }
+}
+
+export async function newerReleases(tools) {
+  const found = [];
+  for (const owned of tools.session.manifest.pluginList()) {
+    const next = await hasNewerRelease(tools, owned);
+    if (next !== null) found.push({ owned, next });
+  }
+  return found;
 }
 
 async function installedSource(tools, owned) {
@@ -988,13 +1215,14 @@ async function prepareUpdate(tools, owned, options) {
   const quiet = trusted && sameReview(before, record);
   if (options.yes && !quiet && !options.trust) {
     io.out(
-      `Skipped ${owned.name}: it comes from outside ${registry.org}, or its license or what it adds changed; run without --yes, or add --trust-plugin`,
+      `Kept ${owned.name} as it is: it comes from outside ${registry.org}, or its license or what it adds changed; run without --yes, or add --trust-plugin`,
     );
     noteUnused(tools, options.given, owned.name);
     return null;
   }
-  if (!(await accepts(tools, record, options))) {
-    io.out(`Skipped ${owned.name}`);
+  const agreedInList = options.listed && quiet && seen.length === 0;
+  if (!agreedInList && !(await accepts(tools, record, options))) {
+    io.out(`Kept ${owned.name} as it is`);
     noteUnused(tools, options.given, owned.name);
     return null;
   }
@@ -1011,10 +1239,10 @@ async function prepareUpdate(tools, owned, options) {
 
 export async function update(tools, name, options) {
   const { io, session } = tools;
-  const owned = session.manifest
+  const installed = session.manifest
     .pluginList()
     .filter((item) => name === undefined || item.name === name);
-  if (name !== undefined && owned.length === 0) {
+  if (name !== undefined && installed.length === 0) {
     throw new PluginError(
       "PLUGIN_NOT_INSTALLED",
       `${cleanText(name, 60)} is not an installed plugin`,
@@ -1022,8 +1250,9 @@ export async function update(tools, name, options) {
   }
   assertFlagPlugins(
     options.given,
-    owned.map((item) => item.name),
+    installed.map((item) => item.name),
   );
+  const owned = installed.filter((item) => !options.held?.has(item.name));
   let updated = 0;
   let activated = false;
   let code = 0;
@@ -1054,7 +1283,7 @@ export async function update(tools, name, options) {
   }
   const { ready, skipped } = await settle(tools, wanted, options);
   const written = new Set();
-  for (const item of skipped) io.out(`Skipped ${item.name}`);
+  for (const item of skipped) io.out(`Kept ${item.name} as it is`);
   for (const { name: itemName, values } of ready) {
     const next = wanted.find((item) => item.name === itemName);
     await attempt(itemName, async () => {
@@ -1065,9 +1294,12 @@ export async function update(tools, name, options) {
       printSignIn(tools, next, values);
     });
   }
-  io.out(`Updated ${updated} plugin(s).`);
+  io.out(`Updated ${counted(updated, "plugin")}.`);
   if (activated) io.out(NEW_SESSION);
   if (options.given.has(name) && !written.has(name)) code = 1;
+  if (name !== undefined && code === 0 && byPerson(io, options)) {
+    await offerSwitches(tools, name, (question) => ask(tools, question, false));
+  }
   return code;
 }
 
@@ -1090,7 +1322,7 @@ function list(session, io) {
         item.license ?? "no license",
         trustNote(item),
         ...(edited > 0
-          ? [`${edited} file(s) changed here, so it is not compiled`]
+          ? [`${counted(edited, "file")} changed here, so it is not compiled`]
           : []),
       ].join("  "),
     );
@@ -1155,8 +1387,13 @@ export function remove(openWorkspace, name, ctx, io) {
     recommendsItself(session, name);
   const left = locked(session, () => {
     const previous = session.manifest.pluginGet(name);
-    const change = changeDeps(session, io, { previous, next: null });
+    const change = changeDeps(session, io, {
+      previous,
+      next: null,
+      platform: ctx.platform,
+    });
     removePlugin(session, name, change.deps);
+    releaseSwitches(session, io, previous);
     return change.left;
   });
   forgetProvider(openWorkspace, name);

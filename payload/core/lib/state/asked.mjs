@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -8,289 +9,88 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { runGit } from "../git/repo.mjs";
+import { buildContext } from "../hooks/config.mjs";
 import { ensureHooksDir, hooksDir, isPrivateDir } from "../hooks/queue.mjs";
 import { readRegularFile } from "../hooks/regular-file.mjs";
-import { stripUnprintable } from "../printable.mjs";
+import { answerEntries, readAnswer } from "./ask-answer.mjs";
+import { notTypedIds, promptSource } from "./ask-origin.mjs";
+import {
+  actionsIn,
+  foldText,
+  holdsBack,
+  INTENTS,
+  isBareYes,
+  NOTE_ONLY,
+  ownerParts,
+  readPart,
+  tokens,
+} from "./ask-words.mjs";
 
-export const SLASH_ONLY = ["handoff", "cost", "park", "stop"];
+export { INTENTS };
 
-const PLAIN_PHRASES = {
-  checkpoint: [
-    "checkpoint",
-    "make a checkpoint",
-    "commit this locally",
-    "local commit",
-  ],
-  draft: ["make a draft", "open a draft", "draft pr", "draft pull request"],
-  ship: [
-    "ship",
-    "ship it",
-    "ship this",
-    "push it",
-    "open the pr",
-    "open a pr",
-    "open the pull request",
-  ],
-};
-
-export const INTENTS = [...SLASH_ONLY, ...Object.keys(PLAIN_PHRASES)];
-
-const MAX_MESSAGE_CHARS = 4000;
-const MAX_RECORD_BYTES = 4096;
-const MAX_MATCHED_CHARS = 64;
-const MAX_EXTRA_PHRASES = 20;
-const MAX_PHRASE_WORDS = 6;
-const MAX_WORD_CHARS = 32;
+const MAX_RECORD_BYTES = 8192;
+const MAX_ENTRIES = 8;
+const MAX_DONE = 16;
+const MAX_QUOTES = 6;
+const MAX_REPO_CHARS = 64;
 const MAX_SCAN_ENTRIES = 500;
-const FRESH_MS = 10 * 60_000;
+const FALLBACK_MS = 10 * 60_000;
 const STALE_MS = 24 * 60 * 60_000;
-const FILLERS = new Set(["ok", "okay", "yes", "please", "go", "now"]);
-const TRAILERS = new Set(["please", "now"]);
-const PASSING = new Set([
-  "ok",
-  "okay",
-  "yes",
-  "thanks",
-  "thank",
-  "you",
-  "great",
-  "cool",
-  "go",
-  "please",
-  "now",
-]);
-const APPROVALS = new Set([
-  "great",
-  "perfect",
-  "nice",
-  "good",
-  "awesome",
-  "cool",
-  "looks",
-  "lgtm",
-  "sounds",
-  "thanks",
-  "thank",
-  "you",
-  "ahead",
-  "and",
-  "lets",
-  "let's",
-  "then",
-  "alright",
-  "fine",
-  "so",
-  "right",
-]);
-const MAX_LEAD_WORDS = 4;
-const SLASH_MARK = "/";
-const QUOTE_LINE_MARK = ">";
-const WORD_SPLIT = /[\s\u200b-\u200d\u2060\ufeff\u2014\u2013,;\u2026]+/u;
-const INVISIBLE = /[\u00ad\u200b-\u200d\u2060\ufeff]/gu;
-const SENTENCE_ENDS = new Set([".", "!", "?", ";", "\n", "\u2026"]);
-const QUOTE_CLOSERS = new Map([
-  ['"', '"'],
-  ["`", "`"],
-  ["“", "”"],
-]);
-const FENCE_LINE = /^ {0,3}(?:(`{3,})[^`]*$|(~{3,}))/;
+const REFLOG_ENTRIES = 200;
 const SESSION_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const WORD_CHAR = /[\p{L}\p{N}']/u;
 const RECORD_NAME = /^[0-9a-f]{32}\.json$/;
+const MAX_MARKER_BYTES = 128;
+const RESULT_KEYS = new Set(["questions", "answers", "annotations"]);
 
-function tokens(text) {
-  const words = [];
-  for (const raw of text.split(WORD_SPLIT)) {
-    let start = 0;
-    let end = raw.length;
-    while (start < end && !WORD_CHAR.test(raw[start])) start += 1;
-    while (end > start && !WORD_CHAR.test(raw[end - 1])) end -= 1;
-    if (end > start) words.push(raw.slice(start, end));
-  }
-  return words;
-}
+const ACCEPTS = {
+  checkpoint: ["checkpoint"],
+  push: ["push", "ship"],
+  ship: ["ship", "push"],
+  draft: ["draft"],
+  send: ["send"],
+};
 
-function dropQuoted(text) {
-  let kept = "";
-  let closer = "";
-  for (const char of text) {
-    if (closer !== "") {
-      if (char === closer) closer = "";
-      continue;
-    }
-    const close = QUOTE_CLOSERS.get(char);
-    if (close === undefined) {
-      kept += char;
-      continue;
-    }
-    closer = close;
-    kept += " ";
-  }
-  return kept;
-}
+const REFUSED_BY = {
+  checkpoint: ["checkpoint"],
+  push: ["push", "checkpoint"],
+  ship: ["ship", "push", "checkpoint"],
+  draft: ["draft", "push", "checkpoint"],
+  send: ["send"],
+};
 
-function dropFenced(text) {
-  const kept = [];
-  let fence = "";
-  for (const line of text.split("\n")) {
-    const found = FENCE_LINE.exec(line);
-    const mark = found === null ? "" : (found[1] ?? found[2]);
-    if (fence === "") {
-      if (mark === "") kept.push(line);
-      else fence = mark;
-    } else if (mark.startsWith(fence[0]) && mark.length >= fence.length) {
-      fence = "";
-    }
-  }
-  return kept.join("\n");
-}
+const LIFTED_BY = {
+  checkpoint: ["checkpoint", "push", "ship", "draft"],
+  push: ["push", "ship", "draft"],
+  ship: ["ship"],
+  draft: ["draft"],
+  send: ["send"],
+};
 
-function statements(text) {
-  const found = [];
-  let current = "";
-  let previous = "";
-  for (const char of text) {
-    if (!SENTENCE_ENDS.has(char)) {
-      current += char;
-      previous = char;
-      continue;
-    }
-    if (char !== "?") found.push(current);
-    if (char === "?" && previous === "!" && current === "") found.pop();
-    current = "";
-    previous = char;
-  }
-  found.push(current);
-  return found;
-}
+const REFLOG_PROOF = {
+  checkpoint: /^(?:commit|cherry-pick)\b/,
+  push: /^update by push$/,
+  ship: /^update by push$/,
+  draft: /^update by push$/,
+};
 
-function hasSlashWord(sentence) {
-  return sentence.split(WORD_SPLIT).some((word) => word.startsWith(SLASH_MARK));
-}
+const QUESTIONS = {
+  checkpoint: "Commit",
+  push: "Push",
+  ship: "Ship",
+  draft: "Open a draft pull request for",
+  send: "Send the tracker update for",
+};
 
-function sentenceWords(sentence) {
-  const words = tokens(sentence);
-  let start = 0;
-  while (start < words.length && FILLERS.has(words[start])) start += 1;
-  const rest = words.slice(start);
-  if (rest.length > 0 && hasSlashWord(sentence)) {
-    return [SLASH_MARK, ...rest];
-  }
-  return rest;
-}
-
-function imperatives(head) {
-  const found = [];
-  for (const line of dropQuoted(head.toLowerCase()).split("\n")) {
-    const lead = line.trimStart();
-    if (lead.startsWith(QUOTE_LINE_MARK)) continue;
-    if (lead.startsWith(SLASH_MARK)) {
-      const words = tokens(line);
-      if (words.length > 0) found.push([SLASH_MARK, ...words]);
-      continue;
-    }
-    for (const sentence of statements(line))
-      found.push(sentenceWords(sentence));
-  }
-  return found.filter((words) => words.length > 0);
-}
-
-function slashIntents(head) {
-  const visible = dropQuoted(dropFenced(head).toLowerCase());
-  const lines = visible.split("\n").map((line) => line.trimStart());
-  return INTENTS.filter((intent) => {
-    const command = `/mca-${intent}`;
-    return lines.some((line) => {
-      if (!line.startsWith(command)) return false;
-      return line.length === command.length || /\s/.test(line[command.length]);
-    });
-  });
-}
-
-function phraseWords(phrase) {
-  if (typeof phrase !== "string") return null;
-  const words = tokens(phrase.toLowerCase());
-  if (words.length === 0 || words.length > MAX_PHRASE_WORDS) return null;
-  if (words.some((word) => word.length > MAX_WORD_CHARS)) return null;
-  return words;
-}
-
-function phrasesFor(intent, extra) {
-  const own = PLAIN_PHRASES[intent].map(phraseWords);
-  const added =
-    extra !== null && typeof extra === "object" && Object.hasOwn(extra, intent)
-      ? extra[intent]
-      : [];
-  const more = Array.isArray(added)
-    ? added.slice(0, MAX_EXTRA_PHRASES).map(phraseWords)
-    : [];
-  return [...own, ...more]
-    .filter((words) => words !== null)
-    .sort((a, b) => b.length - a.length);
-}
-
-function endsOpen(tail, lead, repoNames) {
-  const rest = [...tail];
-  while (rest.length > 0 && TRAILERS.has(rest[rest.length - 1])) rest.pop();
-  if (rest.length === 0) return true;
-  return lead === 0 && rest.length === 1 && repoNames.has(rest[0]);
-}
-
-function opens(words, phrase, repoNames) {
-  for (let lead = 0; lead <= MAX_LEAD_WORDS; lead += 1) {
-    if (phrase.every((word, at) => words[lead + at] === word)) {
-      return endsOpen(words.slice(lead + phrase.length), lead, repoNames);
-    }
-    if (!APPROVALS.has(words[lead])) return false;
-  }
-  return false;
-}
-
-function retracts(words) {
-  return !words.every((word) => PASSING.has(word));
-}
-
-function repoWords(repoNames) {
-  const names = new Set();
-  for (const name of Array.isArray(repoNames) ? repoNames : []) {
-    const words = tokens(String(name).toLowerCase());
-    if (words.length === 1) names.add(words[0]);
-  }
-  return names;
-}
-
-export function classifyMessage(message, extraPhrases = null, repoNames = []) {
-  const head = String(message ?? "")
-    .slice(0, MAX_MESSAGE_CHARS)
-    .replace(INVISIBLE, "");
-  const repos = repoWords(repoNames);
-  const matched = {};
-  for (const intent of slashIntents(head)) matched[intent] = `/mca-${intent}`;
-  const sentences = imperatives(head);
-  const plain = [];
-  for (const intent of Object.keys(PLAIN_PHRASES)) {
-    if (Object.hasOwn(matched, intent)) continue;
-    for (const phrase of phrasesFor(intent, extraPhrases)) {
-      const at = sentences.findIndex((words) => opens(words, phrase, repos));
-      if (at === -1) continue;
-      plain.push({ intent, text: phrase.join(" "), at });
-      break;
-    }
-  }
-  const spoken = new Set(plain.map((hit) => hit.at));
-  for (const hit of plain) {
-    const later = sentences.filter(
-      (words, at) => at > hit.at && !spoken.has(at),
-    );
-    if (!later.some(retracts)) matched[hit.intent] = hit.text;
-  }
-  return {
-    intents: INTENTS.filter((intent) => Object.hasOwn(matched, intent)),
-    matched,
-  };
-}
+const WHY_NOT = {
+  nothing: (intent) => `nothing you wrote in this chat asks for ${intent}`,
+  refusal: (intent) => `your newest words say no or wait on ${intent}`,
+  used: (intent) => `your yes for ${intent} was already used`,
+  expired: (intent) => `your yes for ${intent} is more than 24 hours old`,
+  unread: () => "your answer in the question tool could not be read",
+};
 
 export function canonicalWorkspace(workspace) {
   try {
@@ -348,73 +148,45 @@ function removeRecord(path) {
   }
 }
 
-function boundedMatched(matched) {
-  const bounded = {};
-  for (const [intent, phrase] of Object.entries(matched)) {
-    bounded[intent] = stripUnprintable(phrase).slice(0, MAX_MATCHED_CHARS);
-  }
-  return bounded;
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function recordAsk({
-  env,
-  sessionId,
-  workspace,
-  message,
-  extraPhrases = null,
-  repoNames = [],
-  now = Date.now(),
-}) {
-  const dir = askedDirFor(env, { create: true });
-  if (dir === null) return false;
-  const root = canonicalWorkspace(workspace);
-  const path = join(dir, `${recordKey(sessionId, root)}.json`);
-  const { intents, matched } = classifyMessage(
-    message,
-    extraPhrases,
-    repoNames,
+const isText = (value) => typeof value === "string";
+
+function isSaid(entry) {
+  return (
+    isObject(entry) &&
+    Number.isFinite(entry.at) &&
+    Number.isFinite(entry.turn) &&
+    Array.isArray(entry.parts) &&
+    entry.parts.every(isText) &&
+    (entry.q === undefined || isText(entry.q)) &&
+    (entry.id === undefined || isText(entry.id))
   );
-  if (intents.length === 0) {
-    removeRecord(path);
-    return true;
-  }
-  const body = JSON.stringify({
-    v: 1,
-    intents,
-    matched: boundedMatched(matched),
-    at: now,
-    workspace: root,
-  });
-  if (Buffer.byteLength(body) > MAX_RECORD_BYTES) {
-    removeRecord(path);
-    return false;
-  }
-  sweep(dir, now);
-  const temp = `${path}.${process.pid}.${now}.tmp`;
-  try {
-    writeFileSync(temp, body, { flag: "wx", mode: 0o600 });
-    renameSync(temp, path);
-  } catch {
-    removeRecord(temp);
-    return false;
-  }
-  return true;
+}
+
+function isDone(entry) {
+  return (
+    isObject(entry) &&
+    Number.isFinite(entry.at) &&
+    Object.hasOwn(ACCEPTS, entry.intent) &&
+    (entry.repo === null || isText(entry.repo))
+  );
 }
 
 function isShapeOk(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const { v, intents, matched, at, workspace } = value;
   return (
-    v === 1 &&
-    Array.isArray(intents) &&
-    intents.every((intent) => INTENTS.includes(intent)) &&
-    matched !== null &&
-    typeof matched === "object" &&
-    !Array.isArray(matched) &&
-    Number.isFinite(at) &&
-    typeof workspace === "string"
+    isObject(value) &&
+    value.v === 3 &&
+    isText(value.workspace) &&
+    Number.isFinite(value.at) &&
+    Number.isFinite(value.turn) &&
+    Array.isArray(value.said) &&
+    value.said.every(isSaid) &&
+    Array.isArray(value.done) &&
+    value.done.every(isDone) &&
+    (value.log === undefined || isText(value.log))
   );
 }
 
@@ -434,74 +206,471 @@ export function readAskedRecord(path) {
   }
 }
 
-function newestFresh(dir, root, now) {
+function writeText(path, body, now) {
+  const temp = `${path}.${process.pid}.${now}.tmp`;
+  try {
+    writeFileSync(temp, body, { flag: "wx", mode: 0o600 });
+    renameSync(temp, path);
+  } catch {
+    removeRecord(temp);
+    return false;
+  }
+  return true;
+}
+
+const fresh = (now) => (entry) => now - entry.at <= STALE_MS;
+
+function writeRecord(path, record, now) {
+  const said = record.said.filter(fresh(now)).slice(-MAX_ENTRIES);
+  const done = record.done.filter(fresh(now)).slice(-MAX_DONE);
+  const body = () => JSON.stringify({ ...record, said, done });
+  while (said.length > 1 && Buffer.byteLength(body()) > MAX_RECORD_BYTES) {
+    said.shift();
+  }
+  if (Buffer.byteLength(body()) > MAX_RECORD_BYTES) {
+    removeRecord(path);
+    return false;
+  }
+  return writeText(path, body(), now);
+}
+
+function emptyRecord(root) {
+  return { v: 3, workspace: root, at: 0, turn: 0, said: [], done: [] };
+}
+
+function addTurn(
+  { env, sessionId, workspace, now },
+  entries,
+  { unread = false, log } = {},
+) {
+  const create = entries.length > 0 || unread;
+  const dir = askedDirFor(env, { create });
+  if (dir === null) return !create;
+  sweep(dir, now);
+  const root = canonicalWorkspace(workspace);
+  const path = join(dir, `${recordKey(sessionId, root)}.json`);
+  const previous = readAskedRecord(path);
+  if (previous === null && !create) return true;
+  const record = previous ?? emptyRecord(root);
+  const turn = record.turn + 1;
+  const said = [
+    ...record.said,
+    ...entries.map((entry) => ({ at: now, turn, ...entry })),
+  ];
+  const next = { ...record, at: now, turn, said };
+  if (unread) next.unread = now;
+  if (log !== undefined) next.log = log;
+  return writeRecord(path, next, now);
+}
+
+export function recordAsk({
+  message,
+  promptId = "",
+  transcriptPath = "",
+  extraPhrases = null,
+  now = Date.now(),
+  ...call
+}) {
+  const own = ownerParts(message, extraPhrases);
+  if (own === null) return true;
+  const { id, log } = promptSource(promptId, transcriptPath);
+  const { parts, open } = own;
+  const entry = { parts, ...(open && { open }), ...(id && { id }) };
+  return addTurn({ ...call, now }, parts.length > 0 ? [entry] : [], { log });
+}
+
+function digest(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function questionsDigest(questions) {
+  if (!Array.isArray(questions)) return null;
+  return digest(
+    JSON.stringify(
+      questions.map((one) => [
+        one?.question,
+        one?.header ?? "",
+        Array.isArray(one?.options)
+          ? one.options.map((option) => option?.label)
+          : [],
+        one?.multiSelect === true,
+      ]),
+    ),
+  );
+}
+
+function markerPath(dir, { sessionId, workspace, toolUseId }) {
+  const key = recordKey(sessionId, canonicalWorkspace(workspace));
+  return join(dir, `${key}.${digest(toolUseId).slice(0, 32)}.question`);
+}
+
+export function noteQuestion({ env, now = Date.now(), questions, ...call }) {
+  const seen = questionsDigest(questions);
+  if (seen === null || call.sessionId === "" || call.toolUseId === "") return;
+  const dir = askedDirFor(env, { create: true });
+  if (dir === null) return;
+  sweep(dir, now);
+  writeText(markerPath(dir, call), JSON.stringify(seen), now);
+}
+
+function takeQuestion(env, call) {
+  if (call.sessionId === "" || call.toolUseId === "") return null;
+  const dir = askedDirFor(env, { create: false });
+  if (dir === null) return null;
+  const path = markerPath(dir, call);
+  const text = readRegularFile(path, MAX_MARKER_BYTES);
+  removeRecord(path);
+  return text;
+}
+
+function isReadable(response, seen) {
+  return (
+    isObject(response) &&
+    Object.keys(response).every((key) => RESULT_KEYS.has(key)) &&
+    JSON.stringify(questionsDigest(response.questions)) === seen &&
+    isObject(response.answers)
+  );
+}
+
+export function recordAnswer({
+  toolUseId,
+  response,
+  extraPhrases = null,
+  now = Date.now(),
+  ...call
+}) {
+  const seen = takeQuestion(call.env, { ...call, toolUseId });
+  if (seen === null) return;
+  const readable = isReadable(response, seen);
+  const entries = readable ? answerEntries(response, extraPhrases) : [];
+  addTurn({ ...call, now }, entries, { unread: !readable });
+}
+
+function ownRecord(dir, sessionId, root) {
+  const path = join(dir, `${recordKey(sessionId, root)}.json`);
+  const record = readAskedRecord(path);
+  return record !== null && record.workspace === root ? [{ path, record }] : [];
+}
+
+function workspaceRecords(dir, root) {
   let names;
   try {
     names = readdirSync(dir).filter((name) => RECORD_NAME.test(name));
   } catch {
-    return null;
+    return [];
   }
-  let best = null;
-  for (const name of names.slice(0, MAX_SCAN_ENTRIES)) {
-    const record = readAskedRecord(join(dir, name));
-    if (record === null || record.workspace !== root) continue;
-    if (now - record.at > FRESH_MS || record.at > now + FRESH_MS) continue;
-    if (best === null || record.at > best.at) best = record;
-  }
-  return best;
+  return names.slice(0, MAX_SCAN_ENTRIES).flatMap((name) => {
+    const path = join(dir, name);
+    const record = readAskedRecord(path);
+    return record?.workspace === root ? [{ path, record }] : [];
+  });
 }
 
-export function findAsked({ env, workspace, now = Date.now() }) {
+function findRecords({ env, root, now }) {
   const dir = askedDirFor(env, { create: false });
-  if (dir === null) return null;
-  const root = canonicalWorkspace(workspace);
-  const sessionId = env.CLAUDE_CODE_SESSION_ID ?? "";
-  if (!SESSION_ID.test(sessionId)) return newestFresh(dir, root, now);
-  const record = readAskedRecord(
-    join(dir, `${recordKey(sessionId, root)}.json`),
-  );
-  return record !== null && record.workspace === root ? record : null;
+  if (dir === null) return [];
+  const claude = env.CLAUDE_CODE_SESSION_ID ?? "";
+  if (SESSION_ID.test(claude)) return ownRecord(dir, claude, root);
+  const antigravity = env.ANTIGRAVITY_CONVERSATION_ID ?? "";
+  if (antigravity !== "") return ownRecord(dir, antigravity, root);
+  const recent = (entry) => Math.abs(now - entry.at) <= FALLBACK_MS;
+  return workspaceRecords(dir, root).map(({ path, record }) => ({
+    path,
+    record: { ...record, said: record.said.filter(recent) },
+  }));
 }
 
-export function askedVerdict(
-  intent,
-  { env, workspace, kit, now = Date.now() },
-) {
-  const off =
-    kit?.gates?.ownerAsk?.enabled !== true || env.MCA_SKIP_OWNER_ASK === "1";
-  if (off) {
-    return {
-      verdict: "warn",
-      intent,
-      matched: null,
-      detail: "not recorded (gates.ownerAsk is off)",
-    };
+function repoFolders(workspace, kit) {
+  return [workspace, ...buildContext({ workspace, kit, env: {} }).repoDirs()];
+}
+
+const spaced = (text) =>
+  ` ${tokens(foldText(text).replace(/[-_]/g, " ")).join(" ")} `;
+
+function namedIn(text, names) {
+  const said = spaced(text);
+  return names.filter((name) => said.includes(spaced(name)));
+}
+
+function typedOnly(records, env) {
+  return records.map(({ path, record }) => {
+    const ids = record.said.flatMap((entry) => entry.id ?? []);
+    const dropped = notTypedIds({ env, path: record.log, ids });
+    const said = record.said.filter((entry) => !dropped.has(entry.id));
+    return { path, record: { ...record, said } };
+  });
+}
+
+function readEntry(entry, extra) {
+  if (entry.q !== undefined) return [readAnswer(entry, extra)];
+  if (entry.parts.length === 1 && isBareYes(entry.parts[0])) {
+    return [{ yes: [], no: [], all: false, bare: true }];
   }
-  const record = findAsked({ env, workspace, now });
-  if (record === null) {
-    return {
-      verdict: "refuse",
-      intent,
-      matched: null,
-      detail: "no record of your latest message",
-    };
-  }
-  if (!record.intents.includes(intent)) {
-    return {
-      verdict: "refuse",
-      intent,
-      matched: null,
-      detail: `your latest message does not ask for ${intent}`,
-    };
-  }
-  const phrase = stripUnprintable(String(record.matched[intent] ?? "")).slice(
-    0,
-    MAX_MATCHED_CHARS,
+  return entry.parts.flatMap((part) => readPart(part, extra));
+}
+
+function eventsFrom(records, { names, extra }) {
+  const latest = Math.max(0, ...records.map(({ record }) => record.at));
+  return records
+    .flatMap(({ record }) =>
+      record.said.map((entry) => ({
+        entry,
+        current: entry.turn === record.turn && entry.at >= latest,
+      })),
+    )
+    .sort((a, b) => a.entry.at - b.entry.at || a.entry.turn - b.entry.turn)
+    .flatMap(({ entry, current }) => {
+      const repos = namedIn(saidIn(entry), names);
+      return readEntry(entry, extra).map((event) => ({
+        ...event,
+        bare: event.bare === true && current,
+        entry,
+        repos,
+      }));
+    });
+}
+
+const shares = (list, other) => list.some((one) => other.includes(one));
+
+function judgeEvents(intent, events) {
+  const lastAt = (test) => events.findLastIndex(test);
+  const request = lastAt((one) => one.bare || shares(one.yes, ACCEPTS[intent]));
+  const refused =
+    lastAt((one) => one.all && !one.entry.open) > request ||
+    REFUSED_BY[intent].some(
+      (action) =>
+        lastAt((one) => one.no.includes(action)) >
+        lastAt((one) => one.bare || shares(one.yes, LIFTED_BY[action])),
+    );
+  return { refused, request: request < 0 ? null : events[request] };
+}
+
+const saidIn = ({ q = "", parts }) => [q, ...parts].join(". ");
+
+function isAbout(intent, event, extra) {
+  const actions = [...ACCEPTS[intent], ...REFUSED_BY[intent]];
+  return (
+    event.bare ||
+    event.all ||
+    shares(actionsIn(saidIn(event.entry), extra), actions) ||
+    event.entry.parts.some(holdsBack)
   );
+}
+
+function ageOf(at, now) {
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+}
+
+function quote({ at, q, parts }, now) {
+  const words = parts.map((part) => `"${part}"`).join(" ");
+  const asked = q === undefined ? "" : `, answering "${q}"`;
+  return `${ageOf(at, now)}${asked}: ${words}`;
+}
+
+function quotes(intent, events, { request, extra, now }) {
+  const about = events.filter(
+    (event) => fresh(now)(event.entry) && isAbout(intent, event, extra),
+  );
+  const newest = [...new Set(about.map((event) => event.entry))].reverse();
+  const shown = newest.slice(0, MAX_QUOTES);
+  if (request !== null && fresh(now)(request.entry)) {
+    if (!shown.includes(request.entry)) shown.push(request.entry);
+  }
+  const no = events.findLast(
+    (one) => one.all || shares(one.no, REFUSED_BY[intent]),
+  );
+  if (no !== undefined && fresh(now)(no.entry) && !shown.includes(no.entry)) {
+    shown.push(no.entry);
+  }
+  if (shown.length === 0) return "";
+  const list = shown.map((entry) => quote(entry, now)).join("; ");
+  return ` Your words, newest first: ${list}.`;
+}
+
+function usedInRepo(repo, { intent, since, spans }) {
+  const log = runGit(repo, [
+    "log",
+    "-g",
+    "--date=unix",
+    "--format=%gd%x09%gs",
+    "-n",
+    String(REFLOG_ENTRIES),
+    "--branches",
+    "--remotes",
+    "HEAD",
+  ]);
+  return log.out.split("\n").some((line) => {
+    const found = /@\{(\d+)\}\t(.*)$/.exec(line);
+    if (found === null || !REFLOG_PROOF[intent]?.test(found[2])) return false;
+    const at = Number(found[1]);
+    return at >= since && !spans.some(([from, to]) => at >= from && at <= to);
+  });
+}
+
+const seconds = (ms) => Math.floor(ms / 1000);
+const sameRepo = (one, other) => one.toLowerCase() === other.toLowerCase();
+
+const draftOnly = (entry) =>
+  actionsIn(saidIn(entry)).includes("draft") && !/\bship/i.test(saidIn(entry));
+
+function servedBy(intent, request) {
+  if (intent === "push") return ["push", "ship"];
+  return intent === "ship" && draftOnly(request.entry)
+    ? ["ship", "draft"]
+    : [intent];
+}
+
+function draftSpans(marks, events) {
+  const drafts = marks
+    .filter((mark) => mark.intent === "draft")
+    .sort((a, b) => a.at - b.at);
+  return drafts.flatMap((mark, index) => {
+    const spent = drafts[index - 1]?.at ?? 0;
+    const yes = events.findLast(
+      (one) =>
+        one.yes.includes("draft") &&
+        one.entry.at > spent &&
+        one.entry.at <= mark.at,
+    );
+    return yes ? [[seconds(yes.entry.at), seconds(mark.at)]] : [];
+  });
+}
+
+function wasUsed(intent, request, { records, folders, repo, events }) {
+  const marks = records
+    .flatMap(({ record }) => record.done)
+    .filter(
+      (mark) =>
+        repo === null || mark.repo === null || sameRepo(mark.repo, repo),
+    );
+  const served = servedBy(intent, request);
+  const { at } = request.entry;
+  if (marks.some((mark) => served.includes(mark.intent) && mark.at >= at)) {
+    return true;
+  }
+  const spans = intent === "ship" ? draftSpans(marks, events) : [];
+  const wanted = repo === null ? request.repos : [repo];
+  const named = folders.filter((dir) => wanted.includes(basename(dir)));
+  return (named.length > 0 || repo !== null ? named : folders)
+    .filter((dir) => existsSync(join(dir, ".git")))
+    .some((dir) => usedInRepo(dir, { intent, since: seconds(at), spans }));
+}
+
+function reasonAgainst(intent, { refused, request }, context) {
+  if (refused) return "refusal";
+  const unread = context.records.some(
+    ({ record }) => record.unread > (request?.entry.at ?? 0),
+  );
+  if (unread) return "unread";
+  if (request === null) return "nothing";
+  const { at } = request.entry;
+  if (!fresh(context.now)(request.entry) || at - context.now > FALLBACK_MS) {
+    return "expired";
+  }
+  return wasUsed(intent, request, context) ? "used" : null;
+}
+
+function addDone(records, mark, now) {
+  for (const { path } of records) {
+    const stored = readAskedRecord(path);
+    if (stored === null) continue;
+    writeRecord(path, { ...stored, done: [...stored.done, mark] }, now);
+  }
+}
+
+function dropStale(records, now) {
+  for (const { path, record } of records) {
+    if (record.said.every(fresh(now))) continue;
+    const stored = readAskedRecord(path);
+    if (stored !== null) writeRecord(path, stored, now);
+  }
+}
+
+const repoName = (repo) =>
+  repo === null ? null : basename(repo).slice(0, MAX_REPO_CHARS);
+
+const knownRepo = (name, names) =>
+  (name && names.find((one) => sameRepo(one, name))) || null;
+
+export function markDone(
+  intent,
+  { env, workspace, kit, repo = null, now = Date.now() },
+) {
+  if (NOTE_ONLY.includes(intent)) {
+    return answer("ok", intent, null, `${intent} needs no record`);
+  }
+  const root = canonicalWorkspace(workspace);
+  const names = repoFolders(root, kit).map((dir) => basename(dir));
+  const known = knownRepo(repoName(repo), names);
+  const records = findRecords({ env, root, now });
+  addDone(records, { at: now, intent, repo: known }, now);
   return {
     verdict: "ok",
     intent,
-    matched: phrase,
-    detail: `${intent} ("${phrase}")`,
+    matched: null,
+    detail: `${intent} noted as done`,
   };
+}
+
+const answer = (verdict, intent, matched, detail) => ({
+  verdict,
+  intent,
+  matched,
+  detail,
+});
+
+export function askedVerdict(
+  intent,
+  { env, workspace, kit, repo = null, now = Date.now() },
+) {
+  if (NOTE_ONLY.includes(intent)) {
+    return answer("ok", intent, null, `${intent} needs no record`);
+  }
+  if (
+    kit?.gates?.ownerAsk?.enabled !== true ||
+    env.MCA_SKIP_OWNER_ASK === "1"
+  ) {
+    const detail = "not recorded (gates.ownerAsk is off)";
+    return answer("warn", intent, null, detail);
+  }
+  const root = canonicalWorkspace(workspace);
+  const named = repoName(repo);
+  const records = typedOnly(findRecords({ env, root, now }), env);
+  const folders = repoFolders(root, kit);
+  const extra = kit?.rules?.git?.askPhrases ?? null;
+  const names = folders.map((dir) => basename(dir));
+  const known = knownRepo(named, names);
+  const events = eventsFrom(records, { names, extra }).filter(
+    (one) =>
+      known === null || one.repos.length === 0 || one.repos.includes(known),
+  );
+  const judged = judgeEvents(intent, events);
+  const why = reasonAgainst(intent, judged, {
+    records,
+    folders,
+    events,
+    repo: known,
+    now,
+  });
+  const context = { request: judged.request, extra, now };
+  const said = quotes(intent, events, context);
+  dropStale(records, now);
+  if (why !== null) {
+    const ask = `${QUESTIONS[intent]} ${known ?? "it"} now?`;
+    const detail = `${WHY_NOT[why](intent)}.${said} Ask the owner one yes or no question such as "${ask}"`;
+    return answer("refuse", intent, null, detail);
+  }
+  if (intent === "send") {
+    addDone(records, { at: now, intent, repo: known }, now);
+  }
+  const bare = judged.request.bare
+    ? " A bare yes counts only for the question you asked right before it."
+    : "";
+  const detail = `${intent}.${said}${bare} Go on only if these words ask for this work now.`;
+  const matched = judged.request.entry.parts.join(" ");
+  return answer("ok", intent, matched, detail);
 }

@@ -29,7 +29,7 @@ const HARNESSES = harnessesFor(driver);
 const PAYLOADS = payloadsFor(ws);
 
 const LONG = "q".repeat(4100);
-const SCRIPT = quoteSingle("true;".repeat(501));
+const SCRIPT = quoteSingle("true;".repeat(2001));
 const chain = (step, separator) =>
   ["a", "b", "c", "d"].map((dir) => step.replace("{dir}", dir)).join(separator);
 
@@ -43,10 +43,10 @@ const SHAPES = [
     "env with an unknown option chain",
     (p) => `${chain("env --foo cd {dir} cd {dir} cd {dir} d", "; ")}; ${p}`,
   ],
-  ["a ksh script of 501 parts", (p) => `ksh ${SCRIPT}; ${p}`],
-  ["an env -S script of 501 parts", (p) => `env -S ${SCRIPT}; ${p}`],
-  ["a su -c script of 501 parts", (p) => `su -c ${SCRIPT} root; ${p}`],
-  ["a fish script of 501 parts", (p) => `fish -c ${SCRIPT}; ${p}`],
+  ["a ksh script of 2001 parts", (p) => `ksh ${SCRIPT}; ${p}`],
+  ["an env -S script of 2001 parts", (p) => `env -S ${SCRIPT}; ${p}`],
+  ["a su -c script of 2001 parts", (p) => `su -c ${SCRIPT} root; ${p}`],
+  ["a fish script of 2001 parts", (p) => `fish -c ${SCRIPT}; ${p}`],
   ["a long time -o target", (p) => `time -o ${LONG} true; ${p}`],
   ["a long sudo -e target", (p) => `sudo -e ${LONG}; ${p}`],
   ["a long sudoedit target", (p) => `sudoedit ${LONG}; ${p}`],
@@ -70,7 +70,7 @@ describe("a line the guard cannot follow still asks", () => {
   const ROWS = [
     ["four folder moves it cannot read", chain("sudo -n cd {dir}", " && ")],
     ["a long target alone", `time -o ${LONG} true`],
-    ["a 501-part ksh script alone", `ksh ${SCRIPT}`],
+    ["a 2001-part ksh script alone", `ksh ${SCRIPT}`],
   ];
   for (const [name, command] of ROWS) {
     for (const [harness, run] of HARNESSES) {

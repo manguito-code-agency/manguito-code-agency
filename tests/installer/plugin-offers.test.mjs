@@ -22,8 +22,9 @@ let world;
 
 const repoOf = (name) => `${ORG}/mca-plugin-${name}`;
 
-function publish(name, extra = {}, fullName = repoOf(name)) {
+function publish(name, { files, ...extra } = {}, fullName = repoOf(name)) {
   world.publish(fullName, {
+    files,
     manifest: manifestOf(name, {
       contributes: {
         connectors: [
@@ -102,7 +103,7 @@ describe("plugin list", posixOnly("tools"), () => {
         assert.match(result.out, /Installed alpha 0\.1\.0\./);
         assert.match(
           result.out,
-          /Left out gamma: missing setting topic; run mca update --plugins gamma --plugin-config gamma\.topic=<value>/,
+          /Left out gamma: it needs topic; run mca update --plugins gamma --plugin-config gamma\.topic=<value>/,
         );
         assert.doesNotMatch(result.out, /Install beta/);
       });
@@ -210,8 +211,9 @@ describe("plugin list", posixOnly("tools"), () => {
       assert.match(rows, /\[x\] alpha/);
       assert.match(rows, /\[ \] beta/);
       assert.match(rows, /\[x\] gamma/);
-      assert.match(rows, /license MIT {2}adds servers/);
-      assert.match(rows, /needs: setting topic/);
+      assert.match(rows, /license MIT {2}adds connectors/);
+      assert.match(rows, /asks you for topic/);
+      assert.doesNotMatch(rows, /needs: setting/);
       assert.equal(spawn.calls.length, 0);
       assert.ok(result.out.includes(LEFT));
       assert.deepEqual([installed(), declined()], [[], []]);
@@ -228,44 +230,58 @@ describe("plugin list", posixOnly("tools"), () => {
       const term = screen({ keys: ["q"] });
       await ok(["update"], term.extra);
       const [rows] = term.screens;
-      assert.match(rows, /\[-\] delta\n.*not for this OS/);
+      assert.match(rows, /\[-\] delta[^\n]*\n.*not for this OS/);
       const quiet = await ok(["init", "--yes", "--no-third-party"]);
       assert.doesNotMatch(quiet.out, /delta/);
       assert.ok(!installed().includes("delta"));
     });
 
-    for (const argv of [["update"], ["init", "--no-third-party"]]) {
-      test(`${argv[0]}: one summary, then each plugin asks`, async () => {
-        const term = screen({
-          reply: (question) => {
-            if (INSTALL_PLAN.test(question)) return "y";
-            return question.startsWith("gamma:") ? "alerts" : "";
-          },
-        });
-        const result = await ok(argv, term.extra);
-        assert.deepEqual(installed(), ["alpha", "gamma"]);
-        assert.deepEqual(declined(), ["beta"]);
-        assert.match(result.out, /To add:/);
-        assert.match(
-          result.out,
-          /gamma \(license MIT; adds servers; needs setting topic\)/,
-        );
-        assert.match(result.out, /Not wanted: beta/);
-        const asked = term.questions.filter((q) =>
-          /^(Apply\?|Install)/.test(q),
-        );
-        assert.deepEqual(asked, [
-          "Apply? [Y/n]",
-          "Install alpha? [Y/n]",
-          "Install gamma? [Y/n]",
-        ]);
+    const gammaTopic = (question) =>
+      question.startsWith("gamma:") ? "alerts" : "";
+    const installQuestions = (term) =>
+      term.questions.filter((q) => /^(Apply\?|Install)/.test(q));
+
+    test("update: one list, then one question for all of them", async () => {
+      const term = screen({ reply: gammaTopic });
+      const result = await ok(["update"], term.extra);
+      assert.deepEqual(installed(), ["alpha", "gamma"]);
+      assert.deepEqual(declined(), ["beta"]);
+      assert.match(result.out, /Not added: beta\. Later: mca plugin/);
+      assert.doesNotMatch(result.out, /To add:|Plugin alpha/);
+      const box = term.screens.at(-1);
+      assert.match(box, /Install alpha and gamma\?/);
+      assert.match(box, /gamma: license MIT, adds connectors/);
+      assert.deepEqual(installQuestions(term), []);
+    });
+
+    const INIT_HERE = ["init", "--no-third-party", "--statusline", "off"];
+
+    test("init, yes to all: no list and no install question", async () => {
+      const term = screenTerminal({ reply: gammaTopic });
+      const result = await ok(INIT_HERE, term.extra);
+      assert.deepEqual(installed(), ["alpha", "gamma"]);
+      assert.deepEqual(declined(), []);
+      assert.deepEqual(installQuestions(term), []);
+      assert.deepEqual(term.questions, ["gamma: Which topic?"]);
+      assert.match(result.out, /alpha \(MIT\): adds connectors/);
+    });
+
+    test("init, part by part: the list, then one question", async () => {
+      const term = screenTerminal({
+        lists: [[DOWN, ENTER]],
+        reply: gammaTopic,
       });
-    }
+      await ok(INIT_HERE, term.extra);
+      assert.ok(term.screens.some((text) => text.includes("[x] alpha")));
+      const boxes = term.screens.filter((text) => /Install alpha/.test(text));
+      assert.equal(boxes.length, 1);
+      assert.deepEqual(installQuestions(term), []);
+      assert.deepEqual(declined(), ["beta"]);
+    });
 
     const NOTHING = [
       ["q", { keys: ["q"] }],
       ["Esc", { keys: [ESC] }],
-      ["no at the summary", { replies: ["n"] }],
     ];
     for (const [name, options] of NOTHING) {
       test(`${name} records and installs nothing`, async () => {
@@ -307,17 +323,75 @@ describe("plugin list", posixOnly("tools"), () => {
 
     const LEFT_OUT = [
       [
-        "a no at its consent",
+        "skip",
+        [[ENTER], [DOWN, ENTER]],
         /^Install alpha/,
-        "n",
-        "alerts",
-        /alpha: you said no/,
+        "y",
+        "a b",
+        /gamma: you left out something it needs/,
       ],
-      ["skip", /^\[r\]e-check/, "s", "a b", /gamma: you skipped what it needs/],
     ];
-    for (const [name, at, reply, topic, line] of LEFT_OUT) {
+    test("Esc at the one question records and installs nothing", async () => {
+      const before = world.read(".agents/kit.json");
+      const term = screenTerminal({
+        lists: [[ENTER], [ESC]],
+        reply: gammaTopic,
+      });
+      const result = await ok(["update"], term.extra);
+      assert.ok(result.out.includes(LEFT));
+      assert.equal(world.read(".agents/kit.json"), before);
+      assert.deepEqual(installed(), []);
+    });
+
+    test("the note names the host and the plugin's own setup", async () => {
+      publish("omega", {
+        files: { "bin/setup.mjs": "export {};\n" },
+        recommend: HAS_GH,
+        contributes: {
+          commands: { setup: "bin/setup.mjs" },
+          connectors: [
+            { name: "omega", type: "http", url: "https://omega.example/mcp" },
+          ],
+        },
+        afterInstall: "setup",
+      });
+      const term = screenTerminal({
+        lists: [[ENTER], [DOWN, ENTER]],
+        reply: gammaTopic,
+      });
+      await ok(["update"], term.extra);
+      const box = term.screens.at(-1).replace(/[\s│]+/g, " ");
+      assert.match(box, /omega: .*connects to omega\.example/);
+      assert.match(box, /runs its own setup/);
+    });
+
+    test("every detail is shown before the yes when asked for", async () => {
+      const term = screenTerminal({
+        lists: [[ENTER], [DOWN, DOWN, ENTER], [DOWN, ENTER]],
+        reply: gammaTopic,
+      });
+      const result = await ok(["update"], term.extra);
+      assert.match(result.out, /Plugin alpha 0\.1\.0/);
+      assert.match(result.out, /connector alpha-http connects to/);
+      assert.deepEqual(installed(), []);
+    });
+
+    test("a no to the one question leaves them all out", async () => {
+      const term = screenTerminal({
+        lists: [[ENTER], [DOWN, ENTER]],
+        reply: gammaTopic,
+      });
+      const result = await ok(["update"], term.extra);
+      assert.match(result.out, /Left out alpha: you said no/);
+      assert.match(result.out, /Left out gamma: you said no/);
+      assert.deepEqual(installed(), []);
+      assert.deepEqual(declined(), ["alpha", "beta", "gamma"]);
+    });
+
+    for (const [name, lists, at, reply, topic, line] of LEFT_OUT) {
       test(`${name} leaves that one out and installs the rest`, async () => {
         const term = screenTerminal({
+          lists,
           reply: (question) => {
             if (at.test(question)) return reply;
             return question.startsWith("gamma:") ? topic : "";
@@ -372,7 +446,7 @@ describe("plugin list", posixOnly("tools"), () => {
       assert.match(drop.screens[0], /installed/);
       assert.match(
         second.out,
-        /To remove:\n {2}alpha \(license MIT; adds servers\)/,
+        /To remove:\n {2}alpha \(license MIT; adds connectors\)/,
       );
       assert.match(second.out, /Removed alpha\./);
       assert.deepEqual([installed(), declined()], [[], ["alpha"]]);
@@ -423,14 +497,14 @@ describe("plugin list", posixOnly("tools"), () => {
     const spawn = fakeSpawn({ ...SIGNED_IN, "gh auth status": { code: 1 } });
     const result = await ok(["update", "--yes"], { spawn });
     assert.match(result.out, /says, run: gh auth login/);
-    assert.match(result.out, /Left out gated: its needs are not met/);
+    assert.match(result.out, /Left out gated: something it needs is missing/);
     assert.deepEqual(installed(), ["alpha"]);
   });
 
   test("the second row is the one ticked", async () => {
     publish("alpha");
     publish("beta");
-    const term = screenTerminal({ keys: [DOWN, " ", ENTER] });
+    const term = screenTerminal({ lists: [[DOWN, " ", ENTER]] });
     await ok(["plugins"], term.extra);
     assert.deepEqual(installed(), ["beta"]);
   });
@@ -488,7 +562,7 @@ describe("a plugin that clashes with your own server", () => {
       /tracker: connector linear is also a server of your own Antigravity settings .*adapter=github.* \[PLUGIN_REFUSED\]/,
     );
     assert.equal(world.plugins()[0].choices.adapter, "github");
-    assert.match(result.out, /Updated 0 plugin\(s\)\./);
+    assert.match(result.out, /Updated 0 plugins\./);
   });
 
   for (const [command, argv] of COMMANDS) {

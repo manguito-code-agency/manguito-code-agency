@@ -15,13 +15,14 @@ Read only your brief and this role. You are the **code reviewer**: you judge a c
 1. Read the target repo's `AGENTS.md` / `CLAUDE.md` and its rules. The diff must follow them; the repo's own conventions win on specifics.
 2. Inspect the change with `git diff`, `git status` and a short `git log`. Read the code around each hunk, not only the hunk.
 3. Check it against the plan the brief names: does it do what the plan says?
-4. Run `mca.mjs gate comments --diff <repo>`; whatever it lists is Hygiene.
+4. Run `node .agents/core/bin/mca.mjs gate comments --diff <repo>`; whatever it lists is Hygiene.
 
 ## Rounds
 
 - Round 1: the full review.
 - Round 2 (the brief lists the round-1 IDs): confirm each is fixed, then read only the fix diff for regressions. New findings on untouched code only if they are 🔴. Do not re-raise items the lead deferred.
 - No round 3 unless the brief says the owner approved it.
+- Never write a browser script. Need a picture of a state? Ask the lead in `Next:` to take it: `node .agents/core/bin/mca.mjs capture` pictures a loopback app or a workspace HTML file (also at a `#part` address) at a list of sizes, with `--hover <css>` or `--focus <css>` (keyboard focus), and stops after 60 s.
 
 ## What to look for
 

@@ -7,8 +7,14 @@ const ESCAPE_SEQUENCES = new RegExp(
   "g",
 );
 
+const GREY_BELOW = 0.15;
 const RED_BELOW = 30;
 const GREEN_FROM = 75;
+const BACKGROUNDS = { 7: "light", 15: "light" };
+
+const CUBE_LEVELS = [0, 95, 135, 175, 215, 255];
+const GREY_RAMP = Array.from({ length: 24 }, (_, i) => 8 + 10 * i);
+const DIM = 2;
 
 function parseHex(hex) {
   const value = Number.parseInt(hex.slice(1), 16);
@@ -24,20 +30,44 @@ function hue([r, g, b]) {
   return 60 * ((r - g) / span + 4);
 }
 
+function backgroundOf(value) {
+  const code = String(value ?? "")
+    .split(";")
+    .at(-1);
+  if (!/^\d+$/.test(code) || Number(code) > 15) return null;
+  return BACKGROUNDS[Number(code)] ?? "dark";
+}
+
 function nearestBasic(rgb) {
+  const max = Math.max(...rgb);
+  if (max - Math.min(...rgb) < max * GREY_BELOW) return DIM;
   const angle = hue(rgb);
   if (angle < RED_BELOW) return 31;
   if (angle < GREEN_FROM) return 33;
   return 32;
 }
 
-function nearest256([r, g, b]) {
-  const level = (v) => Math.round((v / 255) * 5);
-  return 16 + 36 * level(r) + 6 * level(g) + level(b);
+function closestIndex(levels, value) {
+  const gaps = levels.map((level) => Math.abs(level - value));
+  return gaps.indexOf(Math.min(...gaps));
+}
+
+const distance = (from, to) =>
+  from.reduce((sum, value, i) => sum + (value - to[i]) ** 2, 0);
+
+function nearest256(rgb) {
+  const [r, g, b] = rgb.map((value) => closestIndex(CUBE_LEVELS, value));
+  const cube = [r, g, b].map((at) => CUBE_LEVELS[at]);
+  const mean = (rgb[0] + rgb[1] + rgb[2]) / 3;
+  const step = closestIndex(GREY_RAMP, mean);
+  const grey = Array(3).fill(GREY_RAMP[step]);
+  if (distance(rgb, grey) < distance(rgb, cube)) return 232 + step;
+  return 16 + 36 * r + 6 * g + b;
 }
 
 export function createTerminal({
   stream,
+  input,
   env = {},
   platform = process.platform,
 } = {}) {
@@ -47,11 +77,16 @@ export function createTerminal({
   const color = tty && !noColor && colorCapable;
   const depth = color ? (stream.getColorDepth?.(env) ?? 1) : 1;
   const unicode =
-    platform !== "win32" ||
-    Boolean(env.WT_SESSION) ||
-    env.TERM_PROGRAM === "vscode" ||
-    env.ConEmuANSI === "ON";
-  const columns = stream?.columns ?? 80;
+    env.TERM !== "linux" &&
+    (platform !== "win32" ||
+      Boolean(env.WT_SESSION) ||
+      env.TERM_PROGRAM === "vscode" ||
+      env.ConEmuANSI === "ON");
+  const plain =
+    env.MCA_PLAIN === "1" ||
+    env.TERM === "dumb" ||
+    (input?.isTTY === true && typeof input.setRawMode !== "function");
+  const columns = stream?.columns || 80;
 
   const wrap = (code, text) =>
     color ? `${ESC}[${code}m${text}${RESET}` : text;
@@ -64,17 +99,22 @@ export function createTerminal({
     return wrap(nearestBasic(rgb), text);
   };
 
+  const printable = (text) =>
+    [...String(text ?? "").replace(ESCAPE_SEQUENCES, "")]
+      .filter((char) => !isUnprintable(char))
+      .join("");
+
   return {
     tty,
     color,
     depth,
     unicode,
+    plain,
+    background: backgroundOf(env.COLORFGBG),
     columns,
     env,
-    printable: (text) =>
-      [...String(text ?? "").replace(ESCAPE_SEQUENCES, "")]
-        .filter((char) => !isUnprintable(char))
-        .join(""),
+    printable,
+    clean: (value) => printable(String(value ?? "").replace(/\s+/g, " ")),
     bold: (text) => wrap(1, text),
     dim: (text) => wrap(2, text),
     green: (text) => wrap(32, text),

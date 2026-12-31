@@ -11,10 +11,12 @@ import {
   repoRelease,
   repoRoot,
   writeExpoApp,
+  writeWebRepo,
 } from "../helpers/mca-fixture.mjs";
 import { onWindows } from "../helpers/platform.mjs";
 import { scriptedPrompt } from "../helpers/scripted-prompt.mjs";
 import { ESC, SGR, makeStream, makeTimers } from "../helpers/fake-terminal.mjs";
+import { DOWN, ENTER, screenTerminal } from "../helpers/screen-terminal.mjs";
 
 const catalog = JSON.parse(
   readFileSync(
@@ -34,7 +36,8 @@ const catalogFiles = (extra = []) =>
     ]),
   );
 
-const plain = (text) => text.replace(new RegExp(SGR, "g"), "");
+const plain = (text) =>
+  text.replace(new RegExp(SGR, "g"), "").replaceAll("⠋\b", "");
 const CLEAR = `\r${ESC}[2K`;
 const STEP_LINE = /^\[(\d+)\/(\d+)\] .+\.\.\.$/;
 const quiet = ["init", "--yes", "--no-third-party"];
@@ -73,10 +76,10 @@ describe("non-TTY output", () => {
         `Workspace: ${world.ws}`,
         `Engine: ${result.out.split("\n")[1].slice("Engine: ".length)}`,
         `Workspace installed version: ${lock.engineVersion} (up to date)`,
-        "Harnesses enabled: claude, antigravity",
+        "Apps: claude, antigravity",
         "Connectors: chrome-devtools: off",
         `Links and copies: ${lock.entries.filter((e) => e.mode === "linked" || e.mode === "copied").length}`,
-        "Third-party skills: none",
+        "Extra skills: none",
         "Registered: yes",
       ].join("\n"),
     );
@@ -207,7 +210,7 @@ describe("the Antigravity closing note", () => {
       );
       if (shown) {
         const lines = result.out.trimEnd().split("\n");
-        assert.match(lines.at(-1), /^Run the kit CLI with:/);
+        assert.match(lines.at(-1), /^mca is not on your PATH\. Where you read/);
         assert.match(lines.at(-3), /^Antigravity: run the lead/);
       }
     });
@@ -273,6 +276,171 @@ describe("TTY output", () => {
       new RegExp(`Fetching ${catalog[0].name}… ✗`),
     );
     assert.match(plain(term.text()), /\[FETCH_FAILED\]/);
+  });
+});
+
+describe("setup for a person", () => {
+  const ALL = [ENTER];
+  const SHOW_FIRST = [DOWN, DOWN, ENTER];
+  const NO_PATH = [DOWN, ENTER];
+
+  async function setUp({ lists, env = {}, argv = ["init"] }) {
+    const screen = screenTerminal({ lists });
+    const result = await world.mca([...argv, "--no-third-party"], {
+      ...screen.extra,
+      env: { HOME: world.home, MCA_ENGINE_HOME: world.engine, ...env },
+      terminal: {
+        stream: screen.extra.prompt.output,
+        env,
+        platform: "linux",
+        timers: makeTimers(),
+      },
+    });
+    assert.equal(result.code, 0, result.err);
+    return plain(result.out);
+  }
+
+  const RUNS = [
+    [
+      "a yes shows what was done",
+      { lists: [ALL, NO_PATH] },
+      [
+        /1\/3 What setup will do/,
+        /2\/3 Setting up/,
+        /✓ Version/,
+        /╭─ 3\/3 Ready/,
+      ],
+      [/^Changed:/m, /^Engine /m, /command\(/, /agy --agent/],
+    ],
+    [
+      "asking to see everything keeps the long lists",
+      { lists: [SHOW_FIRST, ALL, NO_PATH] },
+      [/^Changed:/m, /^Engine .+ version /m, /agy --agent/],
+      [/2\/3 Setting up/],
+    ],
+  ];
+  for (const [name, options, shown, hidden] of RUNS) {
+    test(name, async () => {
+      const text = await setUp(options);
+      for (const pattern of shown) assert.match(text, pattern);
+      for (const pattern of hidden) assert.doesNotMatch(text, pattern);
+    });
+  }
+
+  test("--yes prints no block", async () => {
+    const text = await setUp({ lists: [NO_PATH], argv: ["init", "--yes"] });
+    assert.match(text, /^Changed:/m);
+    assert.doesNotMatch(text, /Setting up|╭/);
+  });
+});
+
+describe("what a person is told", () => {
+  const ALL = [ENTER];
+  const NO_PATH = [DOWN, ENTER];
+  const STOP = [DOWN, DOWN, DOWN, ENTER];
+  const PLAIN = /Screen reader\? .*MCA_PLAIN=1/;
+
+  async function setUp({ lists = [ALL, NO_PATH], argv = [], env = {} } = {}) {
+    const screen = screenTerminal({ lists });
+    const result = await world.mca(["init", ...argv], {
+      ...screen.extra,
+      fetcher: fakeFetcher({ files: catalogFiles() }),
+      env: { HOME: world.home, MCA_ENGINE_HOME: world.engine, ...env },
+      terminal: {
+        stream: screen.extra.prompt.output,
+        env,
+        platform: "linux",
+        timers: makeTimers(),
+      },
+    });
+    return { ...result, text: plain(result.out) };
+  }
+
+  test("the plain mode is named before the drawing", async () => {
+    const { text } = await setUp({ argv: ["--no-third-party"] });
+    assert.ok(text.search(PLAIN) >= 0, text);
+    assert.ok(text.search(PLAIN) < text.indexOf("manguito-code-agency "));
+  });
+
+  test("the plain mode is not named when it is on", async () => {
+    const run = await setUp({
+      argv: ["--no-third-party"],
+      env: { MCA_PLAIN: "1" },
+      lists: [],
+    });
+    assert.doesNotMatch(run.text, PLAIN);
+  });
+
+  test("stopping reads as a choice, not an error", async () => {
+    const run = await setUp({ argv: ["--no-third-party"], lists: [STOP] });
+    assert.equal(run.code, 1);
+    assert.equal(run.err.trim(), "Stopped. Nothing was changed.");
+  });
+
+  const WRITTEN = [
+    [
+      "a settings file with comments",
+      [],
+      "{ // mine\n}\n",
+      [/Check these[^]+Setting up/, /Skipped|settings\.json/],
+      [/✓ Permissions/, /✓ Status line/, /folder trust prompt/],
+    ],
+    [
+      "Antigravity only",
+      ["--harness", "antigravity"],
+      null,
+      [/Antigravity keeps its own allow rules/],
+      [/✓ Permissions/, /✓ Status line/, /folder trust prompt/, /Check these/],
+    ],
+    [
+      "Claude Code",
+      [],
+      null,
+      [/✓ Permissions +\d+ commands allowed in Claude Code/],
+      [/Check these/],
+    ],
+  ];
+  for (const [name, argv, settings, shown, hidden] of WRITTEN) {
+    test(`ticks only what was written: ${name}`, async () => {
+      if (settings !== null) {
+        world.box.write("ws/.claude/settings.json", settings);
+      }
+      const { text } = await setUp({ argv: [...argv, "--no-third-party"] });
+      for (const pattern of shown) assert.match(text, pattern);
+      for (const pattern of hidden) assert.doesNotMatch(text, pattern);
+    });
+  }
+
+  test("yes to all leaves no loose helper script lines", async () => {
+    writeWebRepo(world.box, "web");
+    const run = await setUp();
+    assert.equal(run.code, 0, run.err);
+    assert.match(
+      run.text,
+      /✓ Helper scripts +on: design-taste-frontend, impeccable/,
+    );
+    assert.match(run.text, /kit skills and \d+ extra/);
+    assert.doesNotMatch(run.text, /yes \(all\)|helper scripts allowed/);
+    const said = run.text.replace(/[\s│]+/g, " ");
+    assert.equal(said.match(/sends telemetry/g)?.length, 1);
+  });
+
+  test("upgrade names each workspace before its report", async () => {
+    await world.mca(quiet);
+    const second = world.addWorkspace("ws2");
+    await world.mca([...quiet, "--workspace", second]);
+    const term = tty({}, "linux", 500);
+    const result = await term.run(["upgrade"], {
+      packageRoot: clonePackage(world.box, {
+        version: "9.9.9",
+        lists: [repoRelease],
+      }),
+    });
+    assert.equal(result.code, 0, result.err);
+    const text = plain(term.text());
+    for (const ws of [world.ws, second]) {
+      assert.ok(text.includes(`Workspace ${ws}:\n`), text);
+    }
   });
 });
 

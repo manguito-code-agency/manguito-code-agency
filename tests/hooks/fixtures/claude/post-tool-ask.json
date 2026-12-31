@@ -1,0 +1,16 @@
+{
+  "session_id": "sess-c1",
+  "transcript_path": "__TRANSCRIPT__",
+  "cwd": "__WS__",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "AskUserQuestion",
+  "tool_use_id": "toolu_fixture",
+  "tool_input": {
+    "questions": [{ "header": "Ship", "question": "Ship web now?" }],
+    "answers": { "Ship web now?": "Yes, ship" }
+  },
+  "tool_response": {
+    "questions": [{ "header": "Ship", "question": "Ship web now?" }],
+    "answers": { "Ship web now?": "Yes, ship" }
+  }
+}

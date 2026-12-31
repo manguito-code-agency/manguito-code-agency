@@ -100,11 +100,13 @@ export function formatPile(entries) {
   return `${lines.join("\n")}\n`;
 }
 
-export function takeEntry(workspace, pick) {
-  const entries = listPile(workspace);
+export function pickEntry(entries, pick) {
   const byNumber = NUMBER.test(pick) ? entries[Number(pick) - 1] : undefined;
-  const entry =
-    byNumber ?? entries.find((candidate) => candidate.slug === pick);
+  return byNumber ?? entries.find((candidate) => candidate.slug === pick);
+}
+
+export function takeEntry(workspace, pick) {
+  const entry = pickEntry(listPile(workspace), pick);
   if (entry === undefined) return null;
   const takenDir = join(pileDir(workspace), "taken");
   const existing = lstatSync(takenDir, { throwIfNoEntry: false });

@@ -40,6 +40,8 @@ export function createProgress({
   let total = 0;
   let index = 0;
   let live = null;
+  let append = false;
+  let transient = false;
 
   const fit = (label, glyph) => {
     const prefix = `[${index}/${Math.max(total, index)}] `;
@@ -54,15 +56,18 @@ export function createProgress({
     write(`${CLEAR_LINE}${prefix}${label}${shown}${end}`);
   };
 
+  const spinner = () => glyphs.frames[live.frame % glyphs.frames.length];
+
   const drawFrame = () => {
-    const glyph = glyphs.frames[live.frame % glyphs.frames.length];
+    const glyph = spinner();
     draw(glyph, term.cyan(glyph));
   };
 
   const startTimer = () => {
     live.timer = timers.setInterval(() => {
       live.frame += 1;
-      drawFrame();
+      if (append) write(`\b${term.cyan(spinner())}`);
+      else drawFrame();
     }, FRAME_MS);
     live.timer.unref();
   };
@@ -77,7 +82,9 @@ export function createProgress({
     stopTimer();
     const glyph = ok ? glyphs.ok : glyphs.failed;
     const styled = ok ? term.green(glyph) : term.red(glyph);
-    draw(glyph, styled, "\n");
+    if (ok && transient) write(CLEAR_LINE);
+    else if (append) write(`\b${styled}\n`);
+    else draw(glyph, styled, "\n");
     live = null;
   };
 
@@ -110,6 +117,10 @@ export function createProgress({
   };
 
   return {
+    style(options) {
+      append = options.append ?? append;
+      transient = options.transient ?? transient;
+    },
     plan(count) {
       total = count;
     },
@@ -118,7 +129,7 @@ export function createProgress({
     },
     async step(label, fn) {
       index += 1;
-      if (!term.tty) return runPlain(label, fn);
+      if (!term.tty || term.plain) return runPlain(label, fn);
       return runLive(label, fn);
     },
     around(fn) {

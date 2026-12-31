@@ -1,3 +1,5 @@
+import { KIT_PROGRAMS, KIT_SCRIPTS } from "./kit-names.mjs";
+import { PTY_LIBRARY } from "./owner-command.mjs";
 import { leafName, meetsUnplainKit } from "./plain-call.mjs";
 import { shellName } from "./shell-flags.mjs";
 import { separatorsOf, splitPlain } from "./shell.mjs";
@@ -55,16 +57,13 @@ const CONTAINERS = new Set(["docker", "podman", "kubectl"]);
 const ACCOUNT_SWITCHES = new Set(["su", "runuser"]);
 const LOCAL_HOST = /(?:^|@)(?:localhost|127\.0\.0\.1|::1)$/i;
 const COMMAND_OPENERS = new Set(["-c", "/c", "-exec", "eval", "xargs"]);
-const PTY_LIBRARY = /\b(?:pty|openpty|forkpty|pexpect|node-pty)\b|IO::Pty/i;
 const PTY_LANGUAGE = /^(?:python[\d.]*|py|ruby|perl|node)(?:\.exe)?$/;
 const TERMINAL_DEVICE = /^(?:\/dev\/(?:tty|pts\/|ptmx)|con(?:in|out)\$$)/i;
-const KIT_PROGRAMS = new Set(["mca", "mca.mjs", "agency.mjs"]);
-const KIT_SCRIPT_TAILS = ["mca.mjs", "agency.mjs"];
 const KIT_HINT = /mca|agency|install\.sh|consent/i;
 const WINDOWS_SUFFIX = /\.(?:bat|cmd|exe|ps1)$/;
 
 export const FAKED_TERMINAL_ASK =
-  "Guard: this command answers a skill's program question or fakes the terminal that answer needs. The answer is the owner's: run it in your own terminal, not through the agent.";
+  "Guard: this command allows or refuses a skill's helper scripts, changes the kit's settings or your PATH, or fakes the terminal those need. That choice is the owner's: run it in your own terminal, not through the agent.";
 
 function leaf(token) {
   return token.split(/[\\/]/).pop().toLowerCase();
@@ -72,7 +71,7 @@ function leaf(token) {
 
 function endsInKitScript(token) {
   const lower = token.toLowerCase();
-  return KIT_SCRIPT_TAILS.some((tail) => lower.endsWith(tail));
+  return KIT_SCRIPTS.some((tail) => lower.endsWith(tail));
 }
 
 export function namesKit(token) {

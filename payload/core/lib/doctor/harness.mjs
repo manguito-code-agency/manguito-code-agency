@@ -237,7 +237,7 @@ function checkTools(add, kit) {
     (name) => !KNOWN_TOOLS.includes(name),
   );
   if (unknown.length === 0) {
-    add("antigravity-tools", "ok", "every mapped tool name is known");
+    add("antigravity-tools", "ok", "all tool names are recognised");
     return;
   }
   add(

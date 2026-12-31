@@ -57,20 +57,41 @@ describe("requirements on plugin add and update", posixOnly("tools"), () => {
     return { prompt, spawn, extra: { ...prompt.extra, spawn } };
   };
 
-  test("nothing runs before the consent screen is accepted", async () => {
+  const installFirst = async () => {
     publish(basics);
-    const { extra, spawn } = guided(["n"]);
-    const done = await world.cli(ADD, extra);
-    assert.equal(done.code, 1);
-    assert.equal(spawn.calls.length, 0);
-  });
+    const flag = ["--plugin-config", "example.topic=old"];
+    const done = await world.cli([...ADD, "--yes", ...flag]);
+    assert.equal(done.code, 0, done.err);
+    publish(basics, { version: "0.2.0" });
+  };
+  const refused = [
+    ["add", () => publish(basics), ADD, ["alerts", "n"], /^Install example\?/],
+    [
+      "update",
+      installFirst,
+      ["plugin", "update", "example"],
+      ["n"],
+      /^Update example\?/,
+    ],
+  ];
+  for (const [name, arrange, argv, replies, question] of refused) {
+    test(`${name}: nothing of the plugin runs before the yes`, async () => {
+      await arrange();
+      const before = state();
+      const { extra, prompt, spawn } = guided(replies);
+      await world.cli(argv, extra);
+      assert.match(prompt.questions.at(-1), question);
+      assert.deepEqual(spawn.calls, []);
+      assert.deepEqual(state(), before);
+    });
+  }
 
   test("values are asked first and stored when the install lands", async () => {
     publish(basics);
-    const { extra, prompt, spawn } = guided(["y", "alerts"]);
+    const { extra, prompt, spawn } = guided(["alerts", "y"]);
     const done = await world.cli(ADD, extra);
     assert.equal(done.code, 0, done.err);
-    assert.equal(prompt.questions[1], "example: Which topic?");
+    assert.equal(prompt.questions[0], "example: Which topic?");
     assert.deepEqual(
       spawn.calls.map((call) => call.line),
       ["gh --version", "gh auth status"],
@@ -80,14 +101,14 @@ describe("requirements on plugin add and update", posixOnly("tools"), () => {
   });
 
   const stops = [
-    ["skip", "s", /Skipped example; nothing was changed/],
-    ["cancel", "c", /Cancelled; nothing was changed/],
+    ["skip", "s", /Left out example; nothing was changed/],
+    ["cancel", "c", /Stopped; nothing was changed/],
   ];
   for (const [name, reply, message] of stops) {
     test(`${name} leaves the tree and the lock as they were`, async () => {
       publish(basics);
       const before = state();
-      const { extra } = guided(["y", "alerts", reply], fakeSpawn(signedOut));
+      const { extra } = guided(["alerts", "y", reply], fakeSpawn(signedOut));
       const done = await world.cli(ADD, extra);
       assert.equal(done.code, 1);
       assert.match(done.err, message);
@@ -230,7 +251,7 @@ describe("requirements on plugin add and update", posixOnly("tools"), () => {
       await installTwo();
       release("example", [setting("team", "slug")]);
       release("other");
-      const answers = ["y", "y", "a b", reply];
+      const answers = ["", "y", "a b", reply];
       if (reply === "c") answers.splice(2, 2, "core", "c");
       const ok = { code: 0 };
       const codes = reply === "c" ? [ok, { code: 1 }] : [ok];

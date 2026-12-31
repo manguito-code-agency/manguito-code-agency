@@ -93,6 +93,11 @@ const DOWNLOADERS = new Set([
   "curl",
   "wget",
 ]);
+export const POWERSHELL_TABLES = {
+  removing: [...REMOVERS, ...MOVERS, ...RENAMERS],
+  writing: [...WRITERS, ...NEW_ITEMS, ...COPIERS, ...EXPANDERS, ...DOWNLOADERS],
+  asking: [...ALWAYS_ASK.keys()],
+};
 const MOVE_INTO = new Set([
   "cd",
   "chdir",
@@ -451,6 +456,7 @@ export function createPowerShellChecker(host) {
       });
     const unsure =
       found !== null && (kit || !spelledOut(word.text, found.name));
+    if (unsure && !kit && found.launcher) return null;
     return unsure ? result("ask", found.message) : found;
   }
 

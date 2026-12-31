@@ -47,6 +47,8 @@ function cleanEnv() {
   env.GIT_OPTIONAL_LOCKS = "0";
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_NO_LAZY_FETCH = "1";
+  env.GIT_NO_REPLACE_OBJECTS = "1";
+  env.GIT_GRAFT_FILE = "/dev/null";
   return env;
 }
 
@@ -98,7 +100,7 @@ export function runGitNoFilters(repo, args, options = {}) {
       err: `this repository configures more than ${MAX_FILTER_DRIVERS} filter drivers; the kit will not run git over it`,
     };
   }
-  const neutral = [];
+  const neutral = ["-c", "core.hooksPath=/dev/null"];
   for (const name of drivers.names) {
     if (!FILTER_DRIVER.test(name)) {
       return {
@@ -149,6 +151,38 @@ export function remoteDefaultBranch(repo, remote) {
   const name = ref.slice(prefix.length);
   if (!isBranchName(name)) return null;
   return name;
+}
+
+const ALTERNATIVE_BASES = ["develop", "dev"];
+const USUAL_BASES = [...ALTERNATIVE_BASES, "main", "master"];
+
+export function remoteBranches(repo, remote) {
+  const prefix = `refs/remotes/${remote}/`;
+  const result = runGit(repo, ["for-each-ref", "--format=%(refname)", prefix]);
+  if (!result.ok) return [];
+  return result.out
+    .split("\n")
+    .filter((ref) => ref.startsWith(prefix))
+    .map((ref) => ref.slice(prefix.length).trim())
+    .filter((name) => name !== "HEAD" && isBranchName(name));
+}
+
+export function orderBranches(names, first = null) {
+  const rank = (name) => {
+    if (name === first) return -1;
+    const at = USUAL_BASES.indexOf(name);
+    return at === -1 ? USUAL_BASES.length : at;
+  };
+  return [...new Set(names)].sort(
+    (a, b) => rank(a) - rank(b) || a.localeCompare(b),
+  );
+}
+
+export function baseIsUnclear(fallback, names) {
+  if (fallback === null) return true;
+  return names.some(
+    (name) => name !== fallback && ALTERNATIVE_BASES.includes(name),
+  );
 }
 
 export function refExists(repo, ref) {

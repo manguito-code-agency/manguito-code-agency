@@ -12,8 +12,17 @@ import {
   writeConsent,
 } from "./program-consent.mjs";
 import { loadKitSafe } from "../hooks/config.mjs";
-import { askedVerdict, canonicalWorkspace, INTENTS } from "./asked.mjs";
+import {
+  askedVerdict,
+  canonicalWorkspace,
+  INTENTS,
+  markDone,
+} from "./asked.mjs";
 import { formatParked, listParked } from "./parked.mjs";
+import { resolveRepo, UsageError } from "../git/check.mjs";
+import { isBranchName } from "../git/repo.mjs";
+import { ContentError } from "./reviewed-content.mjs";
+import { ACTIONS, reviewed } from "./reviewed.mjs";
 import { formatPile, listPile, takeEntry } from "./see-ya.mjs";
 
 export const usage = `mca.mjs consent <${GATED_SKILLS.join("|")}> [allow|refuse|clear] [--workspace <dir>]`;
@@ -162,7 +171,7 @@ export function runParkCommand(argv, deps = {}) {
   return 0;
 }
 
-export const askedUsage = `mca.mjs asked <${INTENTS.join("|")}> [--json] [--workspace <dir>]`;
+export const askedUsage = `mca.mjs asked <${INTENTS.join("|")}> [--repo <name>] [--done] [--json] [--workspace <dir>]`;
 
 export function runAskedCommand(argv, deps = {}) {
   const write = deps.write ?? ((text) => process.stdout.write(text));
@@ -172,7 +181,12 @@ export function runAskedCommand(argv, deps = {}) {
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { workspace: { type: "string" }, json: { type: "boolean" } },
+    options: {
+      workspace: { type: "string" },
+      repo: { type: "string" },
+      json: { type: "boolean" },
+      done: { type: "boolean" },
+    },
   });
   const [intent] = positionals;
   if (positionals.length !== 1 || !INTENTS.includes(intent)) {
@@ -182,10 +196,12 @@ export function runAskedCommand(argv, deps = {}) {
   const workspace = canonicalWorkspace(
     resolveWorkspace({ workspace: values.workspace, cwd }),
   );
-  const result = askedVerdict(intent, {
+  const run = values.done ? markDone : askedVerdict;
+  const result = run(intent, {
     env,
     workspace,
     kit: loadKitSafe(workspace),
+    repo: values.repo ?? null,
     now: deps.now ?? Date.now(),
   });
   if (values.json) {
@@ -194,4 +210,66 @@ export function runAskedCommand(argv, deps = {}) {
     write(`${result.verdict} asked: ${result.detail}\n`);
   }
   return result.verdict === "refuse" ? 1 : 0;
+}
+
+export const reviewedUsage = `mca.mjs reviewed <${ACTIONS.join("|")}> <repo> [--snapshot <id>] [--open <count>] [--committed] [--base <branch>] [--workspace <dir>]`;
+
+export function runReviewedCommand(argv, deps = {}) {
+  const write = deps.write ?? ((text) => process.stdout.write(text));
+  const writeErr = deps.writeErr ?? ((text) => process.stderr.write(text));
+  const cwd = deps.cwd ?? process.cwd();
+  const usageError = () => {
+    writeErr(`Usage: ${reviewedUsage}\n`);
+    return 2;
+  };
+  try {
+    const { positionals, values } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        workspace: { type: "string" },
+        base: { type: "string" },
+        open: { type: "string" },
+        snapshot: { type: "string" },
+        committed: { type: "boolean" },
+      },
+    });
+    const [action, target] = positionals;
+    const open = values.open ?? null;
+    const snapshot = values.snapshot ?? null;
+    const base = values.base ?? null;
+    const valid =
+      positionals.length === 2 &&
+      ACTIONS.includes(action) &&
+      (open === null || /^\d{1,4}$/.test(open)) &&
+      (snapshot === null || /^[0-9a-f]{8}$/.test(snapshot)) &&
+      (base === null || isBranchName(base));
+    if (!valid) return usageError();
+    const workspace = resolveWorkspace({ workspace: values.workspace, cwd });
+    const repo = resolveRepo(workspace, target, cwd);
+    const result = reviewed(action, {
+      env: deps.env ?? process.env,
+      repo: repo.dir,
+      key: repo.key,
+      kit: loadKitSafe(workspace),
+      base,
+      open: open === null ? null : Number(open),
+      snapshot,
+      committed: values.committed === true,
+      now: deps.now ?? Date.now(),
+    });
+    write(`${result.lines.join("\n")}\n`);
+    return result.ok ? 0 : 1;
+  } catch (error) {
+    if (error instanceof ContentError) {
+      write(`refuse reviewed: cannot read the repo: ${error.message}\n`);
+      return 1;
+    }
+    if (error instanceof UsageError) {
+      writeErr(`${error.message}\n`);
+      return usageError();
+    }
+    if (String(error.code).startsWith("ERR_PARSE_ARGS")) return usageError();
+    throw error;
+  }
 }

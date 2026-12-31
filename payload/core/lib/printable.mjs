@@ -3,6 +3,9 @@ const BIDI = new Set([
   0x2067, 0x2068, 0x2069,
 ]);
 
+export const counted = (count, noun) =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
 export function isUnprintable(char, { keepTab = true } = {}) {
   const code = char.charCodeAt(0);
   if (code === 9) return !keepTab;

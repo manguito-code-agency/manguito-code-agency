@@ -19,7 +19,7 @@ import {
 } from "./check.mjs";
 import { isBranchName } from "./repo.mjs";
 
-export const usage = `mca.mjs git check <repo> --for <${MODES.join("|")}> [--base <branch>] [--workspace <dir>]\n       mca.mjs git check <repo> --for ${COMMIT_MODE} --message-file <file> [--workspace <dir>]\n       mca.mjs git redact <file> [--workspace <dir>]`;
+export const usage = `mca.mjs git check <repo> --for <${MODES.join("|")}> [--base <branch>] [--on <branch>] [--workspace <dir>]\n       mca.mjs git check <repo> --for ${COMMIT_MODE} --message-file <file> [--workspace <dir>]\n       mca.mjs git redact <file> [--workspace <dir>]`;
 
 const MAX_FILE_BYTES = 64 * 1024;
 const MAX_REDACT_LINES = 200;
@@ -103,6 +103,7 @@ function runCheck(args) {
 function runModeCheck({ positionals, values, workspace, cwd, write }) {
   const mode = values.for;
   const base = values.base ?? null;
+  const agreed = values.on ?? null;
   if (
     positionals.length !== 2 ||
     !MODES.includes(mode) ||
@@ -110,10 +111,15 @@ function runModeCheck({ positionals, values, workspace, cwd, write }) {
   ) {
     throw new UsageError("");
   }
-  if (base !== null && !isBranchName(base)) {
-    throw new UsageError(
-      `--base ${stripUnprintable(base)} is not a branch name`,
-    );
+  for (const [flag, name] of [
+    ["--base", base],
+    ["--on", agreed],
+  ]) {
+    if (name !== null && !isBranchName(name)) {
+      throw new UsageError(
+        `${flag} ${stripUnprintable(name)} is not a branch name`,
+      );
+    }
   }
   const repo = resolveRepo(workspace, positionals[1], cwd);
   const checks = runChecks({
@@ -122,6 +128,7 @@ function runModeCheck({ positionals, values, workspace, cwd, write }) {
     mode,
     kit: loadKitSafe(workspace),
     baseOverride: base,
+    agreed,
   });
   write(`${formatChecks(checks).join("\n")}\n`);
   if (hasRefusal(checks)) return 1;
@@ -148,6 +155,7 @@ export function runGitCommand(argv, deps = {}) {
       options: {
         for: { type: "string" },
         base: { type: "string" },
+        on: { type: "string" },
         "message-file": { type: "string" },
         workspace: { type: "string" },
       },

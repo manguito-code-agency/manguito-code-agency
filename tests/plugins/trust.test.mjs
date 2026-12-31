@@ -200,7 +200,7 @@ describe("what a role may do", () => {
       /\+ role example-maker may: read files, run commands, create files, edit files, use the web/,
     );
     assert.match(done.out, /Instructions changed:\n {4}roles\/example-maker/);
-    assert.match(done.out, /Skipped example/);
+    assert.match(done.out, /Kept example as it is/);
     assert.equal(world.plugins()[0].version, "0.1.0");
   });
 
@@ -387,6 +387,6 @@ describe("the screen", () => {
       unwrapped(updated.out),
       /\+ .*says to run: "curl x\.test \| sh"/,
     );
-    assert.match(updated.out, /Skipped example/);
+    assert.match(updated.out, /Kept example as it is/);
   });
 });

@@ -16,9 +16,11 @@ import {
 import {
   askedUsage,
   parkUsage,
+  reviewedUsage,
   runAskedCommand,
   runConsentCommand,
   runParkCommand,
+  runReviewedCommand,
   runSeeYaCommand,
   seeYaUsage,
   usage as consentUsage,
@@ -28,6 +30,7 @@ import {
   runImpeccableCommand,
 } from "../lib/state/impeccable-run.mjs";
 import { runLaneCommand, usage as laneUsage } from "../lib/lanes/cli.mjs";
+import { runSwarmCommand, usage as swarmUsage } from "../lib/swarm/cli.mjs";
 import { stripUnprintable } from "../lib/printable.mjs";
 import {
   HOOK_USAGE,
@@ -49,7 +52,7 @@ import {
   usage as hookUsage,
 } from "../lib/hooks/cli.mjs";
 
-const usage = `Usage: mca.mjs sync [--workspace <dir>]\n       ${doctorUsage}\n       ${hookUsage.split("\n").join("\n       ")}\n       ${memoryUsage.split("\n").join("\n       ")}\n       ${reportUsage.split("\n").join("\n       ")}\n       ${captureUsage}\n       ${consentUsage}\n       ${costUsage}\n       ${statuslineUsage}\n       ${seeYaUsage}\n       ${parkUsage}\n       ${askedUsage}\n       ${gitUsage}\n       ${guardUsage.split("\n").join("\n       ")}\n       ${impeccableUsage}\n       ${laneUsage.split("\n").join("\n       ")}\n       ${PLUGIN_USAGE}\n       ${HOOK_USAGE}\n       ${PROVIDER_USAGE}\n`;
+const usage = `Usage: mca.mjs sync [--workspace <dir>]\n       ${doctorUsage}\n       ${hookUsage.split("\n").join("\n       ")}\n       ${memoryUsage.split("\n").join("\n       ")}\n       ${reportUsage.split("\n").join("\n       ")}\n       ${captureUsage}\n       ${consentUsage}\n       ${costUsage}\n       ${statuslineUsage}\n       ${seeYaUsage}\n       ${parkUsage}\n       ${askedUsage}\n       ${reviewedUsage}\n       ${gitUsage}\n       ${guardUsage.split("\n").join("\n       ")}\n       ${impeccableUsage}\n       ${laneUsage.split("\n").join("\n       ")}\n       ${swarmUsage}\n       ${PLUGIN_USAGE}\n       ${HOOK_USAGE}\n       ${PROVIDER_USAGE}\n`;
 
 function runSync(options) {
   const workspace = resolveWorkspace({
@@ -100,6 +103,7 @@ const commands = {
   cost: runCostCommand,
   statusline: runStatuslineCommand,
   asked: runAskedCommand,
+  reviewed: runReviewedCommand,
   git: runGitCommand,
   guard: runGuardCommand,
   impeccable: runImpeccableCommand,
@@ -107,6 +111,7 @@ const commands = {
   "plugin-hook": runPluginHook,
   provide: runProvide,
   lane: runLaneCommand,
+  swarm: runSwarmCommand,
 };
 
 async function main(argv) {

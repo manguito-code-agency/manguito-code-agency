@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir as osHomedir } from "node:os";
 import { join } from "node:path";
+import { counted } from "../../payload/core/lib/printable.mjs";
 import { InstallerError } from "./confine.mjs";
 import { requireEngine, vouchedHashes } from "./engine.mjs";
 import {
@@ -149,7 +150,8 @@ async function updateWorkspaceSkills(path, context) {
         keep(
           result.offline ? result.kept : [...result.unreached, ...result.kept],
         );
-        if (result.updated > 0) io.print(`Updated ${result.updated} skill(s).`);
+        if (result.updated > 0)
+          io.print(`Updated ${counted(result.updated, "skill")}.`);
       });
       if (outcome.offline) return;
       const unreached = [];
@@ -171,9 +173,10 @@ async function updateWorkspaceSkills(path, context) {
       outcome.failures.push(...result.failures);
       for (const line of result.unreached) io.print(`Note: ${line}`);
       keep(result.kept);
-      if (result.updated > 0) io.print(`Updated ${result.updated} skill(s).`);
+      if (result.updated > 0)
+        io.print(`Updated ${counted(result.updated, "skill")}.`);
     };
-    if (screen === null) await oneByOne();
+    if (screen === null || io.acceptedAll?.()) await oneByOne();
     else await attempt(onScreen);
     if (!cancelled) retireSuperseded(session, { catalog, print: io.print });
     if (trusted && installedSkills() !== before) applySync(session);
@@ -211,12 +214,13 @@ async function askPermissions(path, context) {
     workspace: session.ws,
     payloadRoot: session.payloadRoot,
     platform,
+    plugins: session.manifest.pluginList(),
   });
   let allow = yes;
   if (!yes) {
     io.print(`Permissions in ${path}`);
     for (const line of permissionLines(analysis, "pending")) io.print(line);
-    allow = await io.ask(PERMISSIONS_QUESTION);
+    allow = await io.ask(PERMISSIONS_QUESTION, { kind: "permissions" });
   }
   const mode = allow ? "on" : "off";
   setPermissions(session, mode, { platform });
@@ -242,7 +246,7 @@ async function askStatusLine(path, context) {
     record: statusLineRecord(session.manifest),
     workspace: session.ws,
     engine: session.engineRoot,
-    ask: io.confirm,
+    ask: (question) => io.confirm(question, { kind: "statusline" }),
     print: io.print,
   });
   if (choice === null) return;
@@ -307,6 +311,7 @@ export async function runUpdate({
   platform,
   interactive = true,
   ownTerminal = interactive,
+  agent = false,
   allowScripts = [],
   fetcher,
   io,
@@ -363,7 +368,7 @@ export async function runUpdate({
     homedir,
     now,
     yes,
-    interactive,
+    interactive: interactive && !agent,
     platform,
     claudeVersion,
     io: { print: io.print, report: io.report, ask: io.confirm },

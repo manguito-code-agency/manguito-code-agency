@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { isUnprintable } from "../printable.mjs";
 import { CHECK_TIMEOUT_MS, resolveProgram, runProgram } from "./check-run.mjs";
@@ -13,18 +14,19 @@ import { asciiHosts, fit, fitAll } from "./screen.mjs";
 const VERSION_TEXT = /(\d{1,9})\.(\d{1,9})(?:\.(\d{1,9}))?/;
 const PRIVATE_V4 = /^(127|10|192\.168|172\.(1[6-9]|2\d|3[01]))\./;
 const PRIVATE_V6 = /^\[(::1|f[cd][0-9a-f]{2}:[0-9a-f:]*)\]$/;
-const CHOICE_REPLIES = {
-  r: "recheck",
-  "re-check": "recheck",
-  recheck: "recheck",
-  s: "skip",
-  skip: "skip",
-  c: "cancel",
-  cancel: "cancel",
-};
-const CHOICE_TRIES = 3;
-export const CHOICE_QUESTION =
-  "[r]e-check / [s]kip this plugin / [c]ancel all:";
+const NEXT_TITLE = "What now?";
+const nextRows = (again, stop = "Stop, change nothing") => [
+  { value: "recheck", label: again, aliases: ["r", "re-check", "recheck"] },
+  { value: "skip", label: "Leave this plugin out", aliases: ["s", "skip"] },
+  { value: "cancel", label: stop, aliases: ["c", "cancel"] },
+];
+const REVIEW_ROWS = [
+  { value: "use", label: "Use these", aliases: ["y", "yes"] },
+  { value: "change", label: "Change them", aliases: ["change"] },
+];
+const GENERATED_LENGTH = 20;
+const GENERATED_LETTERS = "abcdefghjkmnpqrstuvwxyz23456789";
+const USUAL = "(usual choice)";
 
 const HARNESS_STEP = {
   claude: (connector) =>
@@ -168,7 +170,7 @@ const CHECKS = {
   mcp: async (_requirement, { installed }) =>
     unmet(
       installed
-        ? "the kit cannot check a harness sign-in, so update this plugin in your own terminal without --yes"
+        ? "the kit cannot check a sign-in inside your agent app, so update this plugin in your own terminal without --yes"
         : "you sign in after the install, so run this in your own terminal without --yes",
     ),
   async config(requirement, { values }) {
@@ -264,26 +266,98 @@ export function missingLines(name, unmetList) {
   ]);
 }
 
-async function chooseNext(ui) {
-  for (let tries = 0; tries < CHOICE_TRIES; tries += 1) {
-    const reply = (await ui.ask(CHOICE_QUESTION)).trim().toLowerCase();
-    if (Object.hasOwn(CHOICE_REPLIES, reply)) return CHOICE_REPLIES[reply];
+async function chooseNext(ui, plugin, config) {
+  const next = await ui.select({
+    title: `${plugin.name}: ${NEXT_TITLE}`,
+    rows: nextRows(config ? "Answer again" : "Check again", ui.stopLabel),
+  });
+  return next ?? "cancel";
+}
+
+function choiceRows({ choices, labels = {}, default: usual }) {
+  const ordered = choices.includes(usual)
+    ? [usual, ...choices.filter((choice) => choice !== usual)]
+    : choices;
+  return ordered.map((choice) => ({
+    value: choice,
+    label: choice,
+    detail: [
+      Object.hasOwn(labels, choice) ? cleanText(labels[choice], 80) : "",
+      choice === usual ? USUAL : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  }));
+}
+
+function suggestionOf(requirement, kept) {
+  const given = [kept[requirement.key], requirement.default];
+  return given.find((value) => configProblem(requirement, value) === null);
+}
+
+export function forecast(requires, known, kept, platform) {
+  const values = {};
+  const settings = [];
+  for (const requirement of requires.filter(isConfig)) {
+    if (!applies(requirement, values, platform)) continue;
+    const { key } = requirement;
+    const value =
+      configProblem(requirement, known[key]) === null
+        ? known[key]
+        : suggestionOf(requirement, kept);
+    if (value !== undefined) values[key] = value;
+    settings.push({ requirement, value });
   }
-  return "cancel";
+  const needs = requires.filter(
+    (item) => !isConfig(item) && applies(item, values, platform),
+  );
+  return { settings, needs };
+}
+
+const isSuggested = (requirement) =>
+  requirement.type !== "choice" &&
+  (requirement.default !== undefined || requirement.generate === true);
+
+const generatedLetter = () =>
+  GENERATED_LETTERS[randomInt(GENERATED_LETTERS.length)];
+
+const generatedValue = () =>
+  `mca-${Array.from({ length: GENERATED_LENGTH }, generatedLetter).join("")}`;
+
+async function answer(plugin, requirement, context) {
+  const title = `${plugin.name}: ${cleanText(requirement.prompt)}`;
+  const current = suggestionOf(requirement, context.kept);
+  if (requirement.choices !== undefined) {
+    const rows = choiceRows(requirement);
+    return context.ui.select({ title, rows, current });
+  }
+  const shown = current === undefined ? "" : ` [${current}]`;
+  const typed = await context.ui.ask(fit(`${title}${shown}`).join("\n"));
+  return typed.trim() || (current ?? "");
+}
+
+function remember(plugin, key, value, context) {
+  context.kept[key] = value;
+  context.ui.keep?.(plugin.name, { [key]: value });
 }
 
 async function askConfig(plugin, requirement, preset, context) {
-  let value = preset;
-  if (configProblem(requirement, value) !== null) {
-    const choices =
-      requirement.choices === undefined
-        ? ""
-        : ` (${requirement.choices.join(", ")})`;
-    const question = `${plugin.name}: ${cleanText(requirement.prompt)}${choices}`;
-    value = (await context.ui.ask(fit(question).join("\n"))).trim();
+  if (configProblem(requirement, preset) === null) {
+    return { ok: true, value: preset };
   }
+  const usual =
+    context.ui.usual === true &&
+    suggestionOf(requirement, context.kept) !== undefined;
+  const silent = !context.changing && (usual || isSuggested(requirement));
+  const value = silent
+    ? (suggestionOf(requirement, context.kept) ?? generatedValue())
+    : await answer(plugin, requirement, context);
+  if (value === null) return { ...unmet("stopped"), stopped: true };
   const problem = configProblem(requirement, value);
-  return problem === null ? { ok: true, value } : unmet(problem);
+  if (problem !== null) return unmet(problem);
+  if (silent) context.suggested.push(requirement);
+  remember(plugin, requirement.key, value, context);
+  return { ok: true, value };
 }
 
 async function guide(plugin, requirement, context) {
@@ -296,8 +370,13 @@ async function guide(plugin, requirement, context) {
     config && Object.hasOwn(plugin.values, requirement.key)
       ? plugin.values[requirement.key]
       : undefined;
-  let result = await attempt(preset);
+  let result = await attempt(
+    Object.hasOwn(context.values, requirement.key)
+      ? context.values[requirement.key]
+      : preset,
+  );
   while (!result.ok) {
+    if (result.stopped) return { next: "cancel" };
     const entry = unmetEntry(
       plugin,
       requirement,
@@ -307,12 +386,43 @@ async function guide(plugin, requirement, context) {
     context.ui.out(`${plugin.name} needs ${entry.label}: ${entry.reason}`);
     const help = config ? [] : entry.help.map((line) => `  ${line}`);
     for (const line of fitAll(help)) context.ui.out(line);
-    const next = await chooseNext(context.ui);
+    if (!config && context.ui.usual) return { next: "skip", entry };
+    const next = await chooseNext(context.ui, plugin, config);
     if (next !== "recheck") return { next, entry };
     result = await attempt(undefined);
   }
   if (config) context.values[requirement.key] = result.value;
   return { next: "met" };
+}
+
+function tellSuggested(plugin, { suggested, values, ui }) {
+  if (ui.usual && ui.hold) {
+    const random = suggested.filter((item) => item.generate === true);
+    ui.hold(
+      plugin.name,
+      random.map(({ key }) => `${key}: ${values[key]}`),
+    );
+    return;
+  }
+  ui.out(`${plugin.name} will use:`);
+  for (const { key } of suggested) ui.out(`  ${key}  ${values[key]}`);
+}
+
+async function reviewSuggested(plugin, settings, context) {
+  const { suggested, values, ui } = context;
+  if (suggested.length === 0) return { next: "met" };
+  tellSuggested(plugin, context);
+  ui.deferred?.(plugin.name);
+  if (ui.usual || ui.deferred) return { next: "met" };
+  const choice = await ui.select({
+    title: `${plugin.name}: use these settings?`,
+    rows: REVIEW_ROWS,
+  });
+  if (choice === null) return { next: "cancel" };
+  if (choice === "use") return { next: "met" };
+  for (const { key } of suggested) delete values[key];
+  const changing = { ...context, changing: true };
+  return guideEach(plugin, settings, changing);
 }
 
 async function approves(plugin, values, { approve }) {
@@ -330,10 +440,13 @@ async function guideEach(plugin, requirements, context) {
 
 async function guidePlugin(plugin, context) {
   const values = {};
-  const within = { ...context, values };
+  const kept = { ...context.ui.kept?.(plugin.name) };
+  const within = { ...context, values, kept, suggested: [] };
   const settings = plugin.requires.filter(isConfig);
   const asked = await guideEach(plugin, settings, within);
   if (asked.next !== "met") return asked;
+  const reviewed = await reviewSuggested(plugin, settings, within);
+  if (reviewed.next !== "met") return reviewed;
   if (!(await approves(plugin, values, context))) return { next: "declined" };
   const checks = plugin.requires.filter(
     (item) => !isConfig(item) && !isSignIn(item),

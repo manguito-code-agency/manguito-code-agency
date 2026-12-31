@@ -49,6 +49,14 @@ const passRows = [
   ["no commit at all", "git status"],
   ["git log with the word", "git log --grep commit"],
   ["an unrelated command", "echo hello"],
+  [
+    "the kit's own message check",
+    `node ${typedWs}/.agents/core/bin/mca.mjs git check alpha --for commit --message-file good.txt`,
+  ],
+  [
+    "the kit's own message check before a good commit",
+    `node ${typedWs}/.agents/core/bin/mca.mjs git check alpha --for commit --message-file good.txt && git commit -F good.txt`,
+  ],
   ["a chain", 'git add . && git commit -m "feat: x"'],
   [
     "a glued subshell with a good message",
@@ -287,6 +295,21 @@ const askRows = [
   ["sh -c", `sh -c 'git commit -m bad'`, /nested inside another command/],
   ["xargs", "echo x | xargs git commit -m", /nested inside another command/],
   [
+    "a bash -c behind the kit's message check",
+    `node .agents/core/bin/mca.mjs git check alpha --for commit && bash -c "git commit -m 'bad'"`,
+    /nested inside another command/,
+  ],
+  [
+    "a message file rewritten beside the kit's message check",
+    `node ${typedWs}/.agents/core/bin/mca.mjs git check alpha --for commit --message-file good.txt $(cp bad.txt good.txt) && git commit -F good.txt`,
+    /written in the same command/,
+  ],
+  [
+    "a commit handed to another kit command",
+    "node .agents/core/bin/mca.mjs test-slot -- git commit -m bad",
+    /nested inside another command/,
+  ],
+  [
     "xargs with a readable message",
     'echo x | xargs git commit -m "feat: x"',
     /nested inside another command/,
@@ -406,6 +429,12 @@ test("the same message is read the same in each bash dialect", () => {
 });
 
 const powershellRows = [
+  [
+    "the kit's own message check",
+    `node ${typedWs}/.agents/core/bin/mca.mjs git check alpha --for commit --message-file good.txt`,
+    "pass",
+    /^$/,
+  ],
   ["a plain -m", 'git commit -m "feat: x"', "pass", /^$/],
   ["a single-quoted -m", "git commit -m 'feat: x'", "pass", /^$/],
   ["a bad -m", 'git commit -m "Feat: x."', "deny", /type-case/],

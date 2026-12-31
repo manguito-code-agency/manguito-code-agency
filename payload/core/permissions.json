@@ -9,6 +9,8 @@
         "node .agents/core/bin/mca.mjs report check *",
         "node .agents/core/bin/mca.mjs git check *",
         "node .agents/core/bin/mca.mjs asked *",
+        "node .agents/core/bin/mca.mjs reviewed *",
+        "node .agents/core/bin/mca.mjs swarm *",
         "node .agents/core/bin/mca.mjs consent impeccable",
         "node .agents/core/bin/mca.mjs consent design-taste-frontend"
       ]
@@ -31,6 +33,23 @@
         "gh issue view *",
         "gh issue list *",
         "gh repo view *"
+      ]
+    },
+    {
+      "id": "phone-view",
+      "when": "plugin-installed",
+      "plugin": "frame-trace",
+      "rules": [
+        "adb devices",
+        "adb devices -l",
+        "node .agents/plugins/frame-trace/bin/frame-trace.mjs record *",
+        "node .agents/plugins/frame-trace/bin/frame-trace.mjs framediff *",
+        "node .agents/plugins/frame-trace/bin/frame-trace.mjs sheet *",
+        "node .agents/plugins/frame-trace/bin/frame-trace.mjs vcrops *",
+        "node .agents/plugins/frame-trace/bin/frame-trace.mjs strip *",
+        "node .agents/plugins/frame-trace/bin/frame-trace.mjs thumbtrace *",
+        "node .agents/plugins/frame-trace/bin/frame-trace.mjs boxes *",
+        "node .agents/plugins/frame-trace/bin/frame-trace.mjs prog *"
       ]
     },
     { "id": "gate-scripts", "when": "package-scripts", "source": "scripts" },
@@ -181,6 +200,7 @@
     "gh api *",
     "gh pr *",
     "psql *",
-    "adb shell *"
+    "adb shell *",
+    "adb *"
   ]
 }

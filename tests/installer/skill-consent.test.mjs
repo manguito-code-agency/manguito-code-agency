@@ -47,19 +47,28 @@ const turnOn = (questions) =>
 const questionsOf = (term) =>
   turnOn(term.questions.map((question) => question.replace(/ \[.*$/, "")));
 
+const onList = () => screenTerminal({ reply: () => "y" });
+
 const WAYS = [
-  ["add, one by one", "add", () => scriptedPrompt(["a", "y"])],
-  ["add, on the list", "add", () => screenTerminal({ reply: () => "y" })],
-  ["update, on the list", "update", () => screenTerminal({ reply: () => "y" })],
+  [
+    "add, one by one, after y",
+    "add",
+    () => scriptedPrompt(Array(40).fill("y")),
+    1,
+  ],
+  ["add, one by one, after a", "add", () => scriptedPrompt(["a"]), 0],
+  ["add, on the list", "add", onList, 1],
+  ["update, on the list", "update", onList, 1],
 ];
 
-describe("adding skills in a terminal still asks about the scripts", () => {
-  for (const [label, action, terminal] of WAYS) {
-    test(`skills ${label}: one question, scripts installed`, async () => {
+describe("adding skills in a terminal and their scripts", () => {
+  for (const [label, action, terminal, asked] of WAYS) {
+    test(`skills ${label}: ${asked} script question, scripts installed`, async () => {
       const term = terminal();
       const result = await skillsRun(["skills", action], term.extra);
       assert.equal(result.code, 0, result.err);
-      assert.equal(questionsOf(term).length, 1, term.questions.join("\n"));
+      assert.equal(questionsOf(term).length, asked, term.questions.join("\n"));
+      if (asked === 0) assert.match(result.out, /Turn on .*\? yes \(all\)/);
       assert.deepEqual(answers(), ["allowed", "allowed"]);
       assert.deepEqual(scriptsThere(), [true, true]);
     });

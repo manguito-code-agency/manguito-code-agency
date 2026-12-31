@@ -1,3 +1,4 @@
+import { counted } from "../../payload/core/lib/printable.mjs";
 import { writeLock } from "./apply.mjs";
 import { InstallerError } from "./confine.mjs";
 import { recordProgramConsent } from "./consent-ask.mjs";
@@ -174,46 +175,53 @@ async function collectUpdates(session, context, result) {
   return found;
 }
 
-const isApart = (update) => update.base.held || update.licence !== null;
+const apartNotes = ({ base, licence }) => [
+  ...(licence === null ? [] : [licence.text]),
+  ...(base.held ? [PINNED_NOTE] : []),
+];
+
+const flagged = (notes) => notes.map((text) => ({ text, flagged: true }));
 
 function updateRow(update) {
   const { item, next } = update;
+  const notes = apartNotes(update);
   return {
     label: item.name,
     detail: `${item.commit.slice(0, 8)} -> ${next.commit.slice(0, 8)}`,
-    tags: ["update", `license ${next.license}`],
-    ticked: true,
+    tags: ["update", `license ${next.license}`, ...flagged(notes)],
+    ticked: notes.length === 0,
     update,
   };
 }
 
 function offerRow(offer) {
+  const notes = offer.pinned ? [PINNED_NOTE] : [];
   return {
     label: offer.name,
     detail: `${offer.repo}@${offer.commit.slice(0, 8)}`,
-    tags: ["new", `license ${offer.license}`],
-    ticked: true,
+    tags: ["new", `license ${offer.license}`, ...flagged(notes)],
+    ticked: !offer.pinned,
     offer,
   };
 }
 
-const counted = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-
-async function choose(screen, rows) {
+async function choose(screen, rows, print) {
   const nothing = { picked: [], declined: [] };
   if (rows.length === 0) return nothing;
   const { cancelled, picked } = await screen.list(rows, { title: TITLE });
   if (cancelled) return null;
-  const declined = rows.filter((row) => row.offer && !picked.includes(row));
+  const declined = rows.filter(
+    (row) => row.offer && !row.offer.pinned && !picked.includes(row),
+  );
   if (picked.length + declined.length === 0) return nothing;
   const updates = picked.filter((row) => row.update).length;
   const parts = [
     counted(updates, "update"),
     counted(picked.length - updates, "new skill"),
-    ...(declined.length > 0 ? [`${declined.length} not wanted`] : []),
+    ...(declined.length > 0 ? [`${declined.length} left out`] : []),
   ];
-  const agreed = await screen.agree(`${parts.join(", ")}. Apply?`);
-  return agreed ? { picked, declined } : null;
+  print(parts.join(", "));
+  return { picked, declined };
 }
 
 async function applyRow(session, { update, offer }, context, result) {
@@ -224,24 +232,7 @@ async function applyRow(session, { update, offer }, context, result) {
     return;
   }
   const applied = await guarded(result, update.item.name, () =>
-    applyUpdate(session, update),
-  );
-  if (applied) result.updated += 1;
-}
-
-async function askUpdateApart(session, update, context, result) {
-  const { item, base, licence } = update;
-  const notes = [
-    ...(licence === null ? [] : [licence.text]),
-    ...(base.held ? [PINNED_NOTE] : []),
-  ].join("; ");
-  const accepted = await context.confirm(`Update ${item.name} (${notes})?`, {
-    explicit: true,
-    kind: "skill-update",
-  });
-  if (!accepted) return;
-  const applied = await guarded(result, item.name, () =>
-    applyUpdate(session, update, licence?.license),
+    applyUpdate(session, update, update.licence?.license),
   );
   if (applied) result.updated += 1;
 }
@@ -264,12 +255,9 @@ export async function runSkillScreen(session, context) {
   const offers = pending.filter((offer) => !decided.has(offer.name));
   const early = pending.filter((offer) => decided.get(offer.name));
   for (const offer of offers) print(sourceLine(offer));
-  const rows = [
-    ...updates.filter((update) => !isApart(update)).map(updateRow),
-    ...offers.filter((offer) => !offer.pinned).map(offerRow),
-  ];
+  const rows = [...updates.map(updateRow), ...offers.map(offerRow)];
   writeLock(session);
-  const choice = await choose(screen, rows);
+  const choice = await choose(screen, rows, print);
   if (choice === null) {
     print(LEFT_ALONE);
     return { ...result, cancelled: true };
@@ -282,13 +270,6 @@ export async function runSkillScreen(session, context) {
   );
   for (const row of rowsToApply) {
     await applyRow(session, row, context, result);
-  }
-  for (const update of updates.filter(isApart)) {
-    await askUpdateApart(session, update, context, result);
-  }
-  for (const offer of offers.filter((entry) => entry.pinned)) {
-    if (!(await askOffer(offer, context.confirm))) continue;
-    await applyRow(session, { offer }, context, result);
   }
   if (pending.length > 0) {
     retireSuperseded(session, { catalog: context.catalog, print });

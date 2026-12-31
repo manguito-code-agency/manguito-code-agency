@@ -225,14 +225,14 @@ export async function openPage(
       onLoad = done;
     });
     loaded.catch(() => {});
-    const { errorText } = await send("Page.navigate", { url });
+    const { errorText, loaderId } = await send("Page.navigate", { url });
     if (errorText) {
       throw new BrowserError(
         "refused",
         `browser refused Page.navigate: ${errorText}`,
       );
     }
-    await loaded;
+    if (loaderId !== undefined) await loaded;
     if (await idle(timings)) return true;
     await send("Page.stopLoading");
     await client.delay(timings.settleMs);

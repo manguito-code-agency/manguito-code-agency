@@ -51,7 +51,7 @@ export function checkGenerated(add, { ws, lock }) {
     add("generated", "warn", `missing: ${missing.join(", ")}; run mca sync`);
   } else if (edited.length > 0) {
     add("generated", "warn", `locally edited: ${edited.join(", ")}`);
-  } else add("generated", "ok", "generated files match the lock");
+  } else add("generated", "ok", "generated files match the install record");
 }
 
 function ruleDrift(entry) {

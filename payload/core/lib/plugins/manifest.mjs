@@ -52,6 +52,9 @@ const SEGMENT = /^[A-Za-z0-9_@.-]+$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 const ENV_VALUE = /^[A-Za-z0-9._-]{1,32}$/;
 const ENV_ENTRIES = 8;
+const LABEL_LENGTH = 80;
+const GENERATED_TYPES = ["slug", "text"];
+const GENERATED_ROOM = 32;
 const ROLE_NAME = /^(?=.{1,64}$)[a-z0-9]+(-[a-z0-9]+)*$/;
 const ROLE_HELPERS = ["researcher"];
 export const GRANTED_CORE_ROLE = "explorer";
@@ -319,6 +322,25 @@ function help(value, key, audiences) {
   }
 }
 
+function labels(item, key) {
+  if (item.type !== "choice") fail(key, "belongs to the choice type");
+  keyed(item.labels, key, (text, at, name) => {
+    if (!item.choices.includes(name)) fail(at, "is not one of the choices");
+    string(text, at, LABEL_LENGTH);
+  });
+}
+
+function generated(item, key) {
+  oneOf(item.generate, key, [true]);
+  if (!GENERATED_TYPES.includes(item.type)) {
+    fail(key, `belongs to the ${GENERATED_TYPES.join(" and ")} types`);
+  }
+  if (Object.hasOwn(item, "default")) fail(key, "cannot go with a default");
+  if ((item.max ?? GENERATED_ROOM) < GENERATED_ROOM) {
+    fail(key, `needs a max of ${GENERATED_ROOM} or more`);
+  }
+}
+
 const OS_HELP = [...SYSTEMS, "any"];
 
 const SHARED_REQUIREMENT = ["os", "when"];
@@ -339,6 +361,7 @@ const TOP_OPTIONAL = [
   "requires",
   "contributes",
   "provides",
+  "afterInstall",
 ];
 
 const REQUIREMENTS = {
@@ -388,7 +411,7 @@ const REQUIREMENTS = {
   },
   config: {
     required: ["key", "prompt", "type"],
-    optional: ["choices", "max", "secure"],
+    optional: ["choices", "max", "secure", "labels", "default", "generate"],
     check(item, key, { configs }) {
       identifier(item.key, `${key}.key`);
       if (configs.has(item.key)) fail(`${key}.key`, "is declared twice");
@@ -416,6 +439,14 @@ const REQUIREMENTS = {
       if (!Number.isInteger(max) || max < 1 || max > MANIFEST_LIMITS.string) {
         fail(`${key}.max`, `must be 1 to ${MANIFEST_LIMITS.string}`);
       }
+      if (Object.hasOwn(item, "labels")) labels(item, `${key}.labels`);
+      if (Object.hasOwn(item, "default")) {
+        string(item.default, `${key}.default`);
+        if (item.type === "choice") {
+          oneOf(item.default, `${key}.default`, item.choices);
+        }
+      }
+      if (Object.hasOwn(item, "generate")) generated(item, `${key}.generate`);
     },
   },
 };
@@ -679,6 +710,14 @@ function check(manifest) {
     for (const [kind, value] of Object.entries(provides)) {
       provider(value, `provides.${kind}`, PROVIDER_JOBS[kind]);
     }
+  }
+  if (Object.hasOwn(manifest, "afterInstall")) afterInstall(manifest);
+}
+
+function afterInstall({ afterInstall: command, contributes }) {
+  oneOf(command, "afterInstall", ["setup"]);
+  if (contributes?.commands?.[command] === undefined) {
+    fail("afterInstall", "needs that command in contributes.commands");
   }
 }
 

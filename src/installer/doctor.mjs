@@ -69,11 +69,7 @@ import { loadRoles } from "../../payload/core/lib/compiler/roles.mjs";
 
 function checkVouched(add, { dir, id, packageRoot }) {
   if (isVouched(dir, id, vouchedHashes(packageRoot))) {
-    add(
-      "engine-vouched",
-      "ok",
-      `${id} is this release's own or a listed release`,
-    );
+    add("engine-vouched", "ok", `${id} is a known release`);
     return;
   }
   add(
@@ -119,7 +115,7 @@ function checkEngine(add, { engineHome, homedir, packageRoot }) {
     checkVouched(add, { dir, id, packageRoot });
     return { dir, id, unreadable: true };
   }
-  if (drift.clean) add("engine-drift", "ok", "files match MANIFEST.json");
+  if (drift.clean) add("engine-drift", "ok", "kit files are unchanged");
   else {
     add(
       "engine-drift",
@@ -139,7 +135,7 @@ function checkLock(add, ws, dir) {
       "lock-signature",
       "ok",
       present
-        ? "install record signed by this engine's key"
+        ? "install record signed by this kit folder's key"
         : "no install record yet",
     );
     return lock;
@@ -167,7 +163,7 @@ function checkInputs(add, ws, lock) {
       add(
         "inputs-sealed",
         "ok",
-        `${total} folder input(s) reviewed at the last init`,
+        `folder settings reviewed at the last init: ${total}`,
       );
       return;
     }
@@ -218,13 +214,13 @@ function checkCore(add, ws, engine, lock) {
       (matchesPayload(abs, expected) ||
         (recorded?.mode === "copied" && copyIsClean(abs, recorded, expected)));
   if (genuine) {
-    add("core", "ok", `${CORE_REL} is this engine's core`);
+    add("core", "ok", `${CORE_REL} is this kit folder's core`);
     return;
   }
   add(
     "core",
     "fail",
-    `${CORE_REL} is not this engine's core and hooks would run it; remove it and run mca init --force`,
+    `${CORE_REL} is not this kit folder's core and hooks would run it; remove it and run mca init --force`,
   );
 }
 
@@ -236,7 +232,7 @@ function checkHookTrust(add, ws, homedir) {
   add(
     "hook-trust",
     "warn",
-    "hooks run guard-only here; set MCA_ENGINE_HOME in your harness's environment",
+    "hooks run guard-only here; set MCA_ENGINE_HOME where your app starts",
   );
 }
 
@@ -501,6 +497,16 @@ function reportOffers(add, { id, offers, okMessage, warn }) {
   for (const entry of offers) add(id, "warn", warn(entry));
 }
 
+const CHECK_MARKS = { ok: "done", warn: "warn", fail: "fail" };
+
+export function checkRows(checks) {
+  return checks.map(({ id, status, message }) => ({
+    mark: CHECK_MARKS[status] ?? "note",
+    label: id,
+    values: [message],
+  }));
+}
+
 export async function runDoctor({
   workspace,
   engineHome,
@@ -540,7 +546,7 @@ export async function runDoctor({
       "registry",
       registered.includes(ws) ? "ok" : "warn",
       registered.includes(ws)
-        ? "registered with the engine"
+        ? "registered in the kit folder"
         : "not registered; run mca init",
     );
     if (registered.includes(ws)) checkHookTrust(add, ws, homedir);
@@ -709,7 +715,8 @@ export function collectBannerInfo({
     home: homedir,
     harnesses,
     roles: countRoles(join(payloadRoot, "core"), workspace),
-    skills: listSkillNames(payloadRoot).length + thirdParty,
+    skills: listSkillNames(payloadRoot).length,
+    extra: thirdParty,
     models,
   };
 }

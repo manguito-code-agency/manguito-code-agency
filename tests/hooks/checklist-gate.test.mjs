@@ -1,9 +1,19 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { readSession } from "../../payload/core/lib/hooks/gates/checklist-session.mjs";
 import { staleChecklists } from "../../payload/core/lib/hooks/gates/checklist.mjs";
 import { parseOut } from "../helpers/hooks-fixture.mjs";
 import {
@@ -11,17 +21,31 @@ import {
   DONE,
   HEADER,
   OPEN,
+  SESSION,
   cleanWorlds,
+  finishedAgent,
+  own,
   prompt,
   setAge,
   stop,
   world,
 } from "../helpers/checklist-world.mjs";
+import { posixOnly } from "../helpers/platform.mjs";
+import { human, writeTranscript } from "../helpers/transcript-turn.mjs";
 
 after(cleanWorlds);
 
-test("a stale checklist blocks the stop once with the topic and path", () => {
-  const w = world({});
+const unrecorded = (options = {}) => {
+  const w = world(options);
+  finishedAgent(w);
+  return w;
+};
+
+const reminder = (w) =>
+  parseOut(prompt(w))?.hookSpecificOutput.additionalContext ?? "";
+
+test("an unrecorded step blocks the stop once with the topic and path", () => {
+  const w = unrecorded();
   const held = parseOut(stop(w));
   assert.equal(held.decision, "block");
   assert.match(held.reason, /feature-x/);
@@ -30,12 +54,13 @@ test("a stale checklist blocks the stop once with the topic and path", () => {
   assert.equal(stop(w, { stop_hook_active: true }), "");
 });
 
-test("every stale topic is named", () => {
-  const w = world({});
+test("every unrecorded topic is named", () => {
+  const w = unrecorded();
   const second = join(w.workspace, ".agents/state/human-plan/feature-y");
   mkdirSync(second);
   writeFileSync(join(second, "CHECKLIST.md"), `${HEADER}${OPEN}\n`);
   setAge(join(second, "CHECKLIST.md"), 60_000);
+  own(w, { topics: ["feature-y"] });
   const held = parseOut(stop(w));
   assert.match(held.reason, /feature-x/);
   assert.match(held.reason, /feature-y/);
@@ -122,113 +147,40 @@ const openCases = [
 ];
 
 for (const [name, options] of openCases) {
-  test(`blocks when ${name}`, () => {
-    assert.equal(parseOut(stop(world(options))).decision, "block");
+  test(`reminds when ${name}`, () => {
+    assert.match(reminder(world(options)), /feature-x/);
   });
 }
 
-function commit(repo) {
-  const identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-  execFileSync("git", ["-C", repo, "add", "-A"]);
-  execFileSync("git", ["-C", repo, ...identity, "commit", "-q", "-m", "init"]);
-}
-
-const fileCases = [
-  [
-    "a renamed file",
-    (w, repo) => {
-      commit(repo);
-      execFileSync("git", ["-C", repo, "mv", "src/a.js", "src/b.js"]);
-      setAge(join(repo, "src", "b.js"), 1000);
-    },
-    true,
-  ],
-  [
-    "a deleted file in a folder newer than the checklist",
-    (w, repo) => {
-      commit(repo);
-      rmSync(join(repo, "src", "a.js"));
-    },
-    true,
-  ],
-  [
-    "a deleted file in a folder older than the checklist",
-    (w, repo) => {
-      commit(repo);
-      rmSync(join(repo, "src", "a.js"));
-      setAge(join(repo, "src"), 5 * DAY_MS);
-      setAge(w.checklist, 60_000);
-    },
-    false,
-  ],
-  [
-    "an untracked file inside an untracked folder",
-    (w, repo) => {
-      mkdirSync(join(repo, "new", "deep"), { recursive: true });
-      const file = join(repo, "new", "deep", "c.js");
-      writeFileSync(file, "x");
-      setAge(file, 1000);
-    },
-    true,
-  ],
-];
-
-for (const [name, mutate, blocks] of fileCases) {
-  test(`${blocks ? "blocks" : "stays quiet"} for ${name}`, () => {
-    const w = world({ checklistAge: 60_000, fileAge: 5 * DAY_MS });
-    mutate(w, join(w.workspace, "alpha"));
-    const held = parseOut(stop(w));
-    assert.equal(held?.decision ?? "pass", blocks ? "block" : "pass");
-  });
-}
-
-const turnCases = [
-  ["older than the turn start", 5000, 1000, false],
-  ["newer than the turn start", 1000, 5000, true],
-];
-
-for (const [name, fileAge, turnAge, blocks] of turnCases) {
-  test(`a change ${name} ${blocks ? "blocks" : "does not block"} the stop`, () => {
-    const w = world({ checklistAge: 60_000, fileAge });
-    const stamp = new Date(Date.now() - turnAge).toISOString();
-    writeFileSync(
-      w.transcript,
-      `${JSON.stringify({ type: "user", message: { role: "user", content: "go" }, timestamp: stamp })}\n`,
-    );
-    assert.equal(
-      parseOut(stop(w))?.decision ?? "pass",
-      blocks ? "block" : "pass",
-    );
-  });
-}
-
-const unreadableStamps = [
-  ["an unparseable timestamp", { timestamp: "not a date" }],
-  ["a missing timestamp", {}],
-];
-
-for (const [name, stamp] of unreadableStamps) {
-  test(`${name} on the last human entry falls back to the checklist age`, () => {
-    const w = world({ checklistAge: 60_000, fileAge: 5000 });
-    const entry = {
-      type: "user",
-      message: { role: "user", content: "go" },
-      ...stamp,
-    };
-    writeFileSync(w.transcript, `${JSON.stringify(entry)}\n`);
-    assert.equal(parseOut(stop(w)).decision, "block");
-  });
-}
-
-test("a readable timestamp newer than the change keeps the stop quiet", () => {
-  const w = world({ checklistAge: 60_000, fileAge: 5000 });
-  const stamp = new Date(Date.now() - 1000).toISOString();
-  writeFileSync(
-    w.transcript,
-    `${JSON.stringify({ type: "user", message: { role: "user", content: "go" }, timestamp: stamp })}\n`,
-  );
+test("changed files alone remind at the prompt and never hold the stop", () => {
+  const w = world({});
   assert.equal(stop(w), "");
+  assert.match(reminder(w), /Checklist out of date: feature-x/);
 });
+
+test("after a finished step five tweaks in a row never block", () => {
+  const w = world({ checklistAge: 100, fileAge: 5000 });
+  finishedAgent(w);
+  assert.equal(stop(w), "");
+  for (const turn of [1, 2, 3, 4, 5]) {
+    own(w, { files: { [w.changed]: -turn * 1000 } });
+    writeTranscript(w.transcript, [human(`a bit smaller ${turn}`, 0)]);
+    assert.match(reminder(w), /feature-x/);
+    assert.equal(stop(w), "", `tweak ${turn}`);
+  }
+});
+
+const chats = [
+  ["the chat that owns the checklist", {}, "block"],
+  ["another chat", { session_id: "sess-other" }, "pass"],
+];
+
+for (const [name, extra, want] of chats) {
+  test(`a finished subagent with an unrecorded step in ${name} -> ${want}`, () => {
+    const w = unrecorded();
+    assert.equal(parseOut(stop(w, extra))?.decision ?? "pass", want);
+  });
+}
 
 function severalTopics(changeAge) {
   const w = world({ checklistAge: 60_000, fileAge: changeAge });
@@ -236,12 +188,15 @@ function severalTopics(changeAge) {
   mkdirSync(newer);
   writeFileSync(join(newer, "CHECKLIST.md"), `${HEADER}${OPEN}\n`);
   setAge(join(newer, "CHECKLIST.md"), 20_000);
+  own(w, { topics: ["feature-y"] });
   const ctx = {
     config: {},
     workspace: w.workspace,
     repoDirs: () => [join(w.workspace, "alpha")],
   };
-  return staleChecklists(ctx).map((topic) => topic.name);
+  return staleChecklists(ctx, readSession(SESSION, w.env)).map(
+    (topic) => topic.name,
+  );
 }
 
 test("a change newer than every topic marks all of them stale", () => {
@@ -256,8 +211,23 @@ test("a change older than every topic marks none stale", () => {
   assert.deepEqual(severalTopics(5000_000), []);
 });
 
+test(
+  "the checklist hook runs no program named in the repo's settings",
+  posixOnly("shell monitor"),
+  () => {
+    const w = world({});
+    const repo = join(w.workspace, "alpha");
+    const marker = join(w.workspace, "ran");
+    const program = join(w.workspace, "monitor.sh");
+    writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    execFileSync("git", ["-C", repo, "config", "core.fsmonitor", program]);
+    assert.match(reminder(w), /feature-x/);
+    assert.equal(existsSync(marker), false);
+  },
+);
+
 test("the block message ends with the opt-out line", () => {
-  const lines = parseOut(stop(world({}))).reason.split("\n");
+  const lines = parseOut(stop(unrecorded())).reason.split("\n");
   assert.match(lines.at(-1), /gates\.checklist\.enabled.*MCA_SKIP_CHECKLIST=1/);
 });
 
@@ -268,8 +238,69 @@ test("an expired deadline fails open and a normal one finds the topic", () => {
     workspace: w.workspace,
     repoDirs: () => [join(w.workspace, "alpha")],
   };
-  assert.deepEqual(staleChecklists(ctx, { deadlineMs: -1 }), []);
-  assert.equal(staleChecklists(ctx).length, 1);
+  const log = readSession(SESSION, w.env);
+  assert.deepEqual(staleChecklists(ctx, log, { deadlineMs: -1 }), []);
+  assert.equal(staleChecklists(ctx, log).length, 1);
+});
+
+test(
+  "a topic folder that is a link out of the workspace is not read",
+  posixOnly("symlink"),
+  () => {
+    const w = world({});
+    const ctx = {
+      config: {},
+      workspace: w.workspace,
+      repoDirs: () => [join(w.workspace, "alpha")],
+    };
+    const topic = join(w.workspace, ".agents/state/human-plan/feature-x");
+    const away = `${w.workspace}-away`;
+    const log = readSession(SESSION, w.env);
+    assert.equal(staleChecklists(ctx, log).length, 1);
+    renameSync(topic, away);
+    symlinkSync(away, topic);
+    try {
+      assert.deepEqual(staleChecklists(ctx, log), []);
+    } finally {
+      rmSync(away, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a planted topic name never leaves the human-plan folder", () => {
+  const w = world({});
+  own(w, { session: "sess-planted", topics: ["../..", "a/b", "..", "ok-1"] });
+  const { topics } = readSession("sess-planted", w.env);
+  assert.deepEqual([...topics], ["ok-1"]);
+});
+
+test(
+  "a linked session record is neither read nor written",
+  posixOnly("symlink"),
+  () => {
+    const w = world({});
+    const away = join(w.workspace, "planted.jsonl");
+    writeFileSync(away, `${JSON.stringify({ topic: "feature-x" })}\n`);
+    symlinkSync(away, join(w.env.MCA_HOOKS_DIR, "sess-linked.checklist.jsonl"));
+    own(w, { session: "sess-linked", topics: ["other"] });
+    assert.equal(readSession("sess-linked", w.env).topics.size, 0);
+    assert.doesNotMatch(readFileSync(away, "utf8"), /other/);
+  },
+);
+
+test("a session record past its limit keeps every claim", () => {
+  const w = world({});
+  own(w, { session: "sess-long", topics: ["early"] });
+  const files = Object.fromEntries(
+    Array.from({ length: 4000 }, (_, i) => [`/x/${"a".repeat(300)}${i}`, 0]),
+  );
+  own(w, { session: "sess-long", files });
+  own(w, { session: "sess-long", files });
+  const log = readSession("sess-long", w.env);
+  assert.deepEqual([...log.topics], ["early"]);
+  assert.equal(log.writes.size, 2000);
+  const file = join(w.env.MCA_HOOKS_DIR, "sess-long.checklist.jsonl");
+  assert.ok(statSync(file).size < 1024 * 1024);
 });
 
 test("a human-plan folder outside the workspace is a no-op", () => {
@@ -297,7 +328,7 @@ test("a narrower window from kit.json applies", () => {
 });
 
 test("the skip variable and subagents are never blocked", () => {
-  const w = world({});
+  const w = unrecorded();
   assert.equal(
     w.run("claude", "stop", w.fixture("claude", "stop"), {
       MCA_SKIP_CHECKLIST: "1",
@@ -305,12 +336,6 @@ test("the skip variable and subagents are never blocked", () => {
     "",
   );
   assert.equal(stop(w, { agent_id: "sub-1" }), "");
-});
-
-test("files the repo ignores do not make a checklist stale", () => {
-  const w = world({ checklistAge: 100, fileAge: 5000 });
-  writeFileSync(join(w.workspace, "alpha", "ignored.txt"), "x");
-  assert.equal(stop(w), "");
 });
 
 test("no human-plan folder is a no-op", () => {
@@ -336,6 +361,7 @@ test("an unreadable checklist fails open", () => {
 test("the prompt adds one context line about the stale topic", () => {
   const w = world({});
   const out = parseOut(prompt(w));
+  assert.equal(stop(w), "");
   assert.equal(out.hookSpecificOutput.hookEventName, "UserPromptSubmit");
   assert.match(out.hookSpecificOutput.additionalContext, /feature-x/);
   assert.equal(out.decision, undefined);
@@ -343,6 +369,7 @@ test("the prompt adds one context line about the stale topic", () => {
 
 test("antigravity never blocks the stop and queues the message for the next invocation", () => {
   const w = world({});
+  writeTranscript(w.transcript, [human("skip it", 0)]);
   const out = parseOut(
     w.run("antigravity", "stop", w.fixture("antigravity", "stop")),
   );
@@ -352,6 +379,6 @@ test("antigravity never blocks the stop and queues the message for the next invo
   );
   assert.match(
     next.injectSteps[0].systemMessage.systemMessage,
-    /Checklist out of date/,
+    /not updated this turn|Checklist out of date/,
   );
 });

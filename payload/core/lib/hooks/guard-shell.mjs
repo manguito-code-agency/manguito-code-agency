@@ -61,7 +61,8 @@ import {
   startsList,
   unwound,
 } from "./folder-fork.mjs";
-import { namesKitItem } from "./kit-names.mjs";
+import { KIT_CLI_NAMES, namesKitItem } from "./kit-names.mjs";
+import { createRiskScan } from "./unread-risk.mjs";
 import { variableReadings } from "./variables.mjs";
 import { createWideValues } from "./wide-values.mjs";
 import { SHAPE, UNMATCHED, planStructure } from "./keywords.mjs";
@@ -104,7 +105,9 @@ const INIT_VALUE_FLAGS = new Set([
 ]);
 const KIT_CLI_TAIL = "/.agents/core/bin/mca.mjs";
 const KIT_CLI_TAILS = [KIT_CLI_TAIL, "/.agents/core/bin/agency.mjs"];
-const KIT_CLI_NAMES = new Set(["mca.mjs", "agency.mjs"]);
+const VIEWER_TAIL = "/.agents/plugins/frame-trace/bin/frame-trace.mjs";
+const VIEWER_ASK =
+  "Guard: this runs a frame-trace that is not the workspace's own plugin copy. Confirm it by hand.";
 const KIT_CLI_PARTS_LIST = KIT_CLI_TAILS.map((tail) =>
   tail.slice(1).split("/"),
 );
@@ -117,9 +120,11 @@ const FIND_STAGE = 2;
 const TOO_DEEP =
   "Guard: shells nested this deeply cannot be checked safely. Confirm it by hand.";
 const MAX_RAW_COMMAND_LENGTH = 262144;
-const MAX_SEGMENTS = 500;
-const MAX_TOKENS = 500;
+const MAX_SEGMENTS = 2000;
+const MAX_TOKENS = 2000;
+const MAX_POWERSHELL_PARTS = 500;
 const DEADLINE_MS = 1500;
+const MIXED_LINE_ENDS = /\r(?!\n)|(?<!\r)\n/;
 const PATH_TOO_LONG =
   "Guard: a path in this command is too long to check safely. Confirm it by hand.";
 const FOLDERS_FORKED =
@@ -149,6 +154,7 @@ const REARRANGED_ARGUMENTS =
   "Guard: a shell function here shifts or reshapes its arguments before running them, so the guard cannot tell what it runs. Confirm it by hand.";
 const UNFINISHED =
   "Guard: the wildcards, brace lists or variables in this command are too much to check. Confirm it by hand.";
+const UNREAD = new Set([`Guard: this command is ${TOO_COMPLEX}`, UNFINISHED]);
 const PATTERN_MS = 400;
 const EXTENDED_LIMIT = 2.6;
 const PATTERNED = /[*?[{`$]/;
@@ -299,42 +305,6 @@ function pushConfigRefs(setting) {
   return match[1].toLowerCase().startsWith("push.") && !match[2].startsWith("+")
     ? []
     : [match[2]];
-}
-
-function result(action, message) {
-  return { action, message };
-}
-
-function uncheckable(reason) {
-  return result("ask", `Guard: this command is ${reason}`);
-}
-
-function askOnConfirm(run) {
-  try {
-    return run();
-  } catch (error) {
-    if (error instanceof NeedsConfirm) return result("ask", error.message);
-    throw error;
-  }
-}
-
-function blocking(reason) {
-  return reason ? result("block", reason) : null;
-}
-
-function onlyBlock(run) {
-  const verdict = askOnConfirm(run);
-  return verdict?.action === "block" ? verdict : null;
-}
-
-function strictest(items, check) {
-  let asked = null;
-  for (const item of items) {
-    const verdict = askOnConfirm(() => check(item));
-    if (verdict?.action === "block") return verdict;
-    asked ??= verdict;
-  }
-  return asked;
 }
 
 const DIR_MOVES = new Set(["cd", "pushd", "popd"]);
@@ -557,6 +527,8 @@ function rearrangesArguments(lists, scope) {
   );
 }
 
+const KEEPS_CONTENTS = new Set(["chmod", "chown", "chgrp", "touch"]);
+
 export function createShellChecker(
   ctx,
   readOnlyReason,
@@ -569,6 +541,50 @@ export function createShellChecker(
   } = {},
 ) {
   const config = ctx.config;
+  const heard = { question: null, muted: false };
+
+  function noted(verdict) {
+    const real = verdict?.action === "ask" && !UNREAD.has(verdict.message);
+    if (real && !heard.muted) heard.question ??= verdict;
+    return verdict;
+  }
+
+  function result(action, message) {
+    return noted({ action, message });
+  }
+
+  function uncheckable(reason) {
+    return result("ask", `Guard: this command is ${reason}`);
+  }
+
+  function askOnConfirm(run) {
+    try {
+      return run();
+    } catch (error) {
+      if (error instanceof NeedsConfirm) return result("ask", error.message);
+      throw error;
+    }
+  }
+
+  function blocking(reason) {
+    return reason ? result("block", reason) : null;
+  }
+
+  function onlyBlock(run) {
+    const verdict = askOnConfirm(run);
+    return verdict?.action === "block" ? verdict : null;
+  }
+
+  function strictest(items, check) {
+    let asked = null;
+    for (const item of items) {
+      const verdict = askOnConfirm(() => check(item));
+      if (verdict?.action === "block") return verdict;
+      asked ??= verdict;
+    }
+    return asked;
+  }
+
   const realNearest = createRealResolver();
   let limits = null;
   let plainSplit = false;
@@ -586,6 +602,8 @@ export function createShellChecker(
   let functionless = false;
   let stage = 0;
   let pending = new Set();
+  let outOfTime = false;
+  const holdsRisk = createRiskScan(ctx);
 
   function postponed(level) {
     if (level <= stage) return false;
@@ -613,7 +631,9 @@ export function createShellChecker(
   }
 
   function tick() {
-    if (Date.now() > limits.deadline) throw new TooComplex();
+    if (Date.now() <= limits.deadline) return;
+    outOfTime = true;
+    throw new TooComplex();
   }
 
   function native(token) {
@@ -658,6 +678,7 @@ export function createShellChecker(
     } catch (error) {
       if (!(error instanceof PatternsSpent)) throw error;
       unfinished = true;
+      outOfTime = true;
       return fallback;
     } finally {
       spent += Date.now() - from;
@@ -665,25 +686,26 @@ export function createShellChecker(
   }
 
   function wildFile(abs, options = { dotfiles }) {
-    return patterned((meter) =>
-      patterns?.file(abs, { ...options, tick: meter }),
+    return noted(
+      patterned((meter) => patterns?.file(abs, { ...options, tick: meter })),
     );
   }
 
   function wildFolder(abs) {
-    return patterned((meter) =>
-      patterns?.folder(abs, { dotfiles, tick: meter }),
+    return noted(
+      patterned((meter) => patterns?.folder(abs, { dotfiles, tick: meter })),
     );
   }
 
-  function writeVerdict(cwd, path) {
+  function writeVerdict(cwd, path, keeps = false) {
     const abs = absolute(cwd, path);
-    return blocking(readOnlyReason(abs)) ?? wildFile(abs) ?? null;
+    const wild = () => wildFile(abs, { dotfiles, keeps });
+    return blocking(readOnlyReason(abs, { keeps })) ?? wild() ?? null;
   }
 
   function carried(path, found) {
     if (found === null || spelledOut(path, found.name)) return found;
-    return result("ask", found.message);
+    return found.launcher ? null : result("ask", found.message);
   }
 
   function kitFolder(abs, options) {
@@ -890,13 +912,21 @@ export function createShellChecker(
     if (sources?.action === "block") return sources;
     const drops = dropTargets(name, args);
     const paths = [...targets, ...(drops?.writes ?? [])];
-    if (PATH_WRITERS.has(name)) paths.push(...pathArguments(args));
-    else if (DEST_WRITERS.has(name))
+    const kept = KEEPS_CONTENTS.has(name) ? pathArguments(args) : [];
+    if (PATH_WRITERS.has(name) && kept.length === 0) {
+      paths.push(...pathArguments(args));
+    } else if (DEST_WRITERS.has(name))
       paths.push(...pathArguments(args).slice(-1));
     else if (name === "sed" && editsInPlace(args)) {
       paths.push(...pathArguments(args).slice(1));
     }
-    const written = strictest(paths, (path) => writeVerdict(cwd, path));
+    const written = strictest(
+      [
+        ...paths.map((path) => ({ path, keeps: false })),
+        ...kept.map((path) => ({ path, keeps: true })),
+      ],
+      ({ path, keeps }) => writeVerdict(cwd, path, keeps),
+    );
     if (written?.action === "block") return written;
     const unnamed =
       checkUnnamed(drops?.unnamed ?? [], cwd) ??
@@ -909,7 +939,7 @@ export function createShellChecker(
       keywords &&
       !known &&
       !inPhantom &&
-      paths.some((path) => namesKitItem(native(path)));
+      [...paths, ...kept].some((path) => namesKitItem(native(path)));
     const asked = sources ?? written ?? unnamed;
     return asked ?? (lost ? result("ask", LOST_FOLDER) : null);
   }
@@ -938,8 +968,14 @@ export function createShellChecker(
   function checkKitCli(name, args, cwd, known = true) {
     if (floor || inPhantom || name !== "node") return null;
     const own = absolute(ctx.workspace, KIT_CLI_TAIL.slice(1));
+    const viewer = absolute(ctx.workspace, VIEWER_TAIL.slice(1));
     for (const arg of args) {
       const normal = posix.normalize(arg.replaceAll("\\", "/")).toLowerCase();
+      if (`/${normal}`.endsWith(VIEWER_TAIL)) {
+        const sure = known || ANCHORED.test(normal);
+        if (sure && absolute(cwd, arg) === viewer) continue;
+        return result("ask", VIEWER_ASK);
+      }
       if (!KIT_CLI_NAMES.has(posix.basename(normal))) continue;
       if (!known && !ANCHORED.test(normal)) {
         if (couldBeKitCli(normal)) return result("ask", KIT_CLI_ASK);
@@ -1337,7 +1373,10 @@ export function createShellChecker(
       throw new NeedsConfirm(UNREADABLE_HEREDOC);
     }
     if (variants === null) throw new TooComplex();
-    return strictest(variants, checkVariant);
+    const verdict = strictest(variants, checkVariant);
+    const unread = command.includes("<<") && command.includes("\r");
+    if (verdict === null && unread) limits.unreadHeredoc = true;
+    return verdict;
   }
 
   function checkText(prepared, startCwd, depth, known, outer) {
@@ -1648,6 +1687,7 @@ export function createShellChecker(
   function checkPlainSplit(command, startCwd, dialect, deadline) {
     limits = { deadline, segments: 0, tokens: 0, substituted: new Map() };
     plainSplit = true;
+    heard.muted = true;
     try {
       const verdict =
         dialect === "powershell"
@@ -1658,6 +1698,7 @@ export function createShellChecker(
       return null;
     } finally {
       plainSplit = false;
+      heard.muted = false;
     }
   }
 
@@ -1687,7 +1728,7 @@ export function createShellChecker(
         (total, segment) => total + segment.words.length,
         0,
       );
-      if (limits.segments > MAX_SEGMENTS || limits.tokens > MAX_TOKENS) {
+      if (Math.max(limits.segments, limits.tokens) > MAX_POWERSHELL_PARTS) {
         throw new TooComplex();
       }
     },
@@ -1702,6 +1743,7 @@ export function createShellChecker(
       tokens: 0,
       substituted: new Map(),
       setAside: false,
+      unreadHeredoc: false,
     };
     const plainBlock = () =>
       command.length <= MAX_COMMAND_LENGTH
@@ -1718,7 +1760,11 @@ export function createShellChecker(
         return checkPowerShell(command, startCwd);
       }
       if (command.length > MAX_RAW_COMMAND_LENGTH) throw new TooComplex();
-      const verdict = check(command, startCwd);
+      let verdict = check(command, startCwd);
+      if (verdict === null && limits.unreadHeredoc) {
+        if (MIXED_LINE_ENDS.test(command)) throw new TooComplex();
+        verdict = check(command.replaceAll("\r\n", "\n"), startCwd);
+      }
       if (!limits.setAside || verdict?.action === "block") return verdict;
       return plainBlock() ?? verdict;
     } catch (error) {
@@ -1767,7 +1813,19 @@ export function createShellChecker(
     return verdict;
   }
 
-  return (command, startCwd, dialect = "bash") => {
+  function settled(verdict, command, startCwd, dialect) {
+    if (!UNREAD.has(verdict?.message) || verdict.action !== "ask") {
+      return verdict;
+    }
+    if (outOfTime || command.length > MAX_COMMAND_LENGTH) return verdict;
+    try {
+      return holdsRisk(command, startCwd, dialect) ? verdict : heard.question;
+    } catch {
+      return verdict;
+    }
+  }
+
+  function decide(command, startCwd, dialect) {
     const started = Date.now();
     extended = false;
     spent = 0;
@@ -1780,6 +1838,7 @@ export function createShellChecker(
       if (plain?.action === "block") return plain;
       cap = started + EXTENDED_LIMIT * deadlineMs;
       if (plain !== null && recognised(command, startCwd, dialect)) {
+        if (heard.question?.message === plain.message) heard.question = null;
         plain = null;
       }
       if (!PATTERNED.test(command)) return plain;
@@ -1793,5 +1852,12 @@ export function createShellChecker(
       functionless = false;
       stage = 0;
     }
+  }
+
+  return (command, startCwd, dialect = "bash") => {
+    heard.question = null;
+    outOfTime = false;
+    const verdict = decide(command, startCwd, dialect);
+    return settled(verdict, command, startCwd, dialect);
   };
 }

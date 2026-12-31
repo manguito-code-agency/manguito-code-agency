@@ -22,9 +22,9 @@ export const GATED_SKILLS = ["impeccable", "design-taste-frontend"];
 
 export const PROGRAM_FACTS = {
   impeccable:
-    "Impeccable's program downloads a binary, can upload audit and critique reports when this machine was ever signed in to it, and sends telemetry.",
+    "impeccable: downloads a binary, sends telemetry, and can upload its reports if this machine was ever signed in to it.",
   "design-taste-frontend":
-    "design-taste-frontend's scripts launch Chrome, fetch from a CDN (jsDelivr), and its Stop hook runs a check every time the agent stops (up to 600 seconds).",
+    "design-taste-frontend: opens Chrome, loads files from jsDelivr, and runs a check each time the agent stops (up to 10 minutes).",
 };
 
 export function isGatedSkill(skill) {

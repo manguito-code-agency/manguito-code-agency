@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -11,6 +12,7 @@ import {
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { sync } from "../../payload/core/lib/compiler/sync.mjs";
+import { makeTempDir } from "../helpers/temp-dir.mjs";
 import {
   mcaBin,
   fixtureCore,
@@ -539,7 +541,13 @@ test("cli: cwd inside the workspace is walked up to the kit.json", () => {
 });
 
 test("cli: the engine path is never used as the workspace", () => {
-  const out = cli(["sync"], realCore);
+  const core = join(makeTempDir("mca-core-"), "payload", "core");
+  cpSync(realCore, core, { recursive: true });
+  const out = spawnSync(
+    process.execPath,
+    [join(core, "bin", "mca.mjs"), "sync"],
+    { cwd: core, encoding: "utf8" },
+  );
   assert.equal(out.status, 1);
   assert.match(out.stderr, /no \.agents[/\\]kit\.json found/);
 });

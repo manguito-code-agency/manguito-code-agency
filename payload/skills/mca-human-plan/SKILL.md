@@ -24,7 +24,7 @@ Right after a plan is written or materially changed, when `rules.workflow.humanP
    - `next-paths.md`: unrelated issues and follow-ups noticed along the way.
    - `TESTING.md`: numbered steps the owner follows to test by hand, with the checker's screenshots attached.
 3. Write for a reader with a small working memory: short sentences, the outcome first, no file paths in the README.
-4. Update `CHECKLIST.md` in the same turn as any step that finishes or ends without finishing (skipped, replaced, stopped, cancelled), and when a subagent finishes or the owner answers a question. Keep `Done: n of m` equal to the closed rows, and close every row of a released section. Update the README status line when the plan status changes.
+4. Update `CHECKLIST.md` in the same turn as any step that finishes or ends without finishing (skipped, replaced, stopped, cancelled), and when a subagent finishes or the owner answers a question. Keep `Done: n of m` equal to the closed rows; a `waiting` row is not closed, so add `, <w> waiting for you` when any row waits. Close every row of a released section. Small look changes made one after another get one row for the batch, not one each. Update the README status line when the plan status changes.
 5. Findings and decisions from later rounds are folded back into the plan and the mirror.
 
 ## Rules

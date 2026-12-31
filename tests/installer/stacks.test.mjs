@@ -66,7 +66,23 @@ const KIT_WILDCARDS = [
   "node .agents/core/bin/mca.mjs report check *",
   "node .agents/core/bin/mca.mjs git check *",
   "node .agents/core/bin/mca.mjs asked *",
+  "node .agents/core/bin/mca.mjs reviewed *",
+  "node .agents/core/bin/mca.mjs swarm *",
+  "node .agents/core/bin/mca.mjs swarm *",
 ];
+
+const PHONE_WILDCARDS = [
+  "record",
+  "framediff",
+  "sheet",
+  "vcrops",
+  "strip",
+  "thumbtrace",
+  "boxes",
+  "prog",
+].map(
+  (tool) => `node .agents/plugins/frame-trace/bin/frame-trace.mjs ${tool} *`,
+);
 
 describe("catalog", () => {
   test("ships a valid catalog", () => {
@@ -113,7 +129,10 @@ describe("catalog", () => {
   test("a trailing wildcard only follows package-manager scripts and gh reads", () => {
     const wild = staticRules().filter((rule) => rule.endsWith(" *"));
     for (const rule of wild) {
-      const allowed = rule.startsWith("gh ") || KIT_WILDCARDS.includes(rule);
+      const allowed =
+        rule.startsWith("gh ") ||
+        KIT_WILDCARDS.includes(rule) ||
+        PHONE_WILDCARDS.includes(rule);
       assert.ok(allowed, rule);
     }
     for (const entry of catalog.ecosystems) {

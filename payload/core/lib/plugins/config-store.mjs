@@ -1,4 +1,11 @@
-import { lstatSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir as osHomedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { renameRetry } from "../fs-retry.mjs";
@@ -8,6 +15,8 @@ import { parseJsonObject } from "../json-object.mjs";
 import { PluginError } from "./install.mjs";
 
 const MAX_CONFIG_BYTES = 65_536;
+const KEPT_FOR_MS = 7 * 24 * 60 * 60 * 1000;
+const KEPT_SUFFIX = ".answers";
 
 export function pluginConfigPath(
   name,
@@ -124,4 +133,63 @@ export function stagePluginConfig(name, values, options = {}) {
       renameRetry(temp, path);
     },
   };
+}
+
+const keptName = (name) => `${name}${KEPT_SUFFIX}`;
+
+function liveAnswers(name, options, now) {
+  const found = readPluginConfig(keptName(name), options);
+  if (!found.ok) return {};
+  const { at, values } = found.values;
+  if (at === undefined) return {};
+  if (now - at < KEPT_FOR_MS && typeof values === "object") return values;
+  rmSync(found.path, { force: true });
+  return {};
+}
+
+function sweepAnswers(options, now) {
+  const folder = dirname(pluginConfigPath("any", options));
+  if (folderProblem(folder, options) !== null || !lstat(folder)) return;
+  const tail = `${KEPT_SUFFIX}.json`;
+  for (const file of readdirSync(folder)) {
+    if (file.endsWith(tail)) {
+      liveAnswers(file.slice(0, -tail.length), options, now);
+    }
+  }
+}
+
+const isFileError = (error) =>
+  error instanceof PluginError || typeof error.syscall === "string";
+
+function bestEffort(work, fallback) {
+  try {
+    return work();
+  } catch (error) {
+    if (!isFileError(error)) throw error;
+    return fallback;
+  }
+}
+
+export function readKeptAnswers(name, options, now = Date.now()) {
+  return bestEffort(() => {
+    sweepAnswers(options, now);
+    return liveAnswers(name, options, now);
+  }, {});
+}
+
+export function keepAnswers(name, values, options, now = Date.now()) {
+  bestEffort(() => {
+    const merged = { ...liveAnswers(name, options, now), ...values };
+    const content = { at: now, values: merged };
+    stagePluginConfig(keptName(name), content, options).commit();
+  });
+}
+
+export function forgetAnswers(name, options) {
+  bestEffort(() => {
+    const path = pluginConfigPath(keptName(name), options);
+    if (folderProblem(dirname(path), options) === null) {
+      rmSync(path, { force: true });
+    }
+  });
 }

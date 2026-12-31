@@ -57,7 +57,11 @@ export function makeLaneWorld() {
   world.git("add", "-A");
   world.git("commit", "-q", "-m", "chore: app");
   const installs = [];
-  const env = { ...process.env, MCA_LANES_DIR: lanes };
+  const env = {
+    ...process.env,
+    MCA_LANES_DIR: lanes,
+    MCA_HOOKS_DIR: makeTempDir("mca-lanes-hooks-"),
+  };
   const lane = (argv, options = {}) => {
     const out = [];
     const err = [];

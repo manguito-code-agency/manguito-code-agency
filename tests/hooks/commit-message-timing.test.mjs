@@ -33,13 +33,13 @@ writeFileSync(
 writeFileSync(join(w.alpha, "ok.txt"), "feat: add x\n");
 
 const LONG = "q".repeat(4100);
-const SCRIPT = quoteSingle("true;".repeat(501));
+const SCRIPT = quoteSingle("true;".repeat(2001));
 const chain = ["a", "b", "c", "d"]
   .map((dir) => `sudo -n cd ${dir}`)
   .join(" && ");
 const HEAVY = [
   ["a sudo -n cd chain", chain],
-  ["a ksh script of 501 parts", `ksh ${SCRIPT}`],
+  ["a ksh script of 2001 parts", `ksh ${SCRIPT}`],
   ["a long touch target", `touch ${LONG}`],
   ["a long cmd /c target", `cmd /c del ${LONG} & echo`],
 ];

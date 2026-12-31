@@ -6,6 +6,7 @@ import {
   cleanupMessage,
   trimTrailingNewlines,
 } from "../git/commit-rules.mjs";
+import { KIT_PROGRAMS } from "./kit-names.mjs";
 import { normalizeMsysPath } from "./msys-paths.mjs";
 import { splitPowerShell } from "./powershell.mjs";
 import { readRegularFile } from "./regular-file.mjs";
@@ -145,7 +146,23 @@ export function holdsGitCommit(text) {
   return words.slice(at + 1).includes("commit");
 }
 
+function isKitCheck(texts) {
+  const at = programName(texts[0] ?? "") === "node" ? 1 : 0;
+  const name = (texts[at] ?? "").split(/[\\/]/).at(-1);
+  return (
+    KIT_PROGRAMS.has(name) &&
+    texts[at + 1] === "git" &&
+    texts[at + 2] === "check"
+  );
+}
+
+function writable(texts) {
+  if (!isKitCheck(texts)) return texts;
+  return texts.filter((_, at) => texts[at - 1] !== "--message-file");
+}
+
 function exactGitCommit(texts) {
+  if (isKitCheck(texts)) return false;
   const at = texts.findIndex((text) => isGitName(text));
   if (at === -1) return false;
   return texts.slice(at + 1).includes("commit");
@@ -645,7 +662,7 @@ function bashReading(segments, ctx) {
     if (states.length === 0) {
       states = [{ cwd: ctx.cwd, unknown: false, stack: [] }];
     }
-    for (const tokens of lists) seen.push(...tokens);
+    for (const tokens of lists) seen.push(...writable(tokens));
   }
   return { found, asks: [] };
 }
@@ -740,7 +757,7 @@ function powershellReading(segments, ctx) {
           ? ctx.home
           : folderFrom(cwd, arg, ctx.home, ctx.platform);
     }
-    seen.push(...texts);
+    seen.push(...writable(texts));
   }
   return { found, asks: [] };
 }

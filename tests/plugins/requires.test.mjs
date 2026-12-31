@@ -22,7 +22,6 @@ import {
   stagePluginConfig,
 } from "../../payload/core/lib/plugins/config-store.mjs";
 import {
-  CHOICE_QUESTION,
   applies,
   checkRequirement,
   configProblem,
@@ -377,14 +376,14 @@ describe("settling several plugins", () => {
     const result = await settle(two, ui);
     assert.equal(result.outcome, "settled");
     assert.deepEqual(names(result.ready), ["example", "other"]);
-    assert.deepEqual(ui.asked, [CHOICE_QUESTION]);
+    assert.deepEqual(ui.asked, ["example: What now?"]);
     assert.ok(ui.said.includes("  example says, run: gh auth login"));
   });
 
   const answers = [
     ["skip drops one plugin", ["s"], "settled", ["other"], ["example"]],
     ["cancel stops all", ["c"], "cancelled", [], []],
-    ["no usable answer cancels", ["", "x", ""], "cancelled", [], []],
+    ["a closed picker cancels", ["x"], "cancelled", [], []],
   ];
   for (const [name, replies, outcome, ready, skipped] of answers) {
     test(name, async () => {
@@ -442,12 +441,12 @@ describe("settling several plugins", () => {
       choice,
       mcp({ when: { config: "mode", is: "one" } }),
     ];
-    const ui = scriptedUi(["nope", "r", "one", "r"]);
+    const ui = scriptedUi(["one"]);
     const result = await settle([plugin(requires)], ui);
     assert.deepEqual(result.ready, [
       { name: "example", values: { mode: "one" } },
     ]);
-    assert.equal(ui.asked[0], "example: Which mode? (one, two)");
+    assert.equal(ui.asked[0], "example: Which mode?");
     assert.equal(world.spawn.calls.length, 0);
   });
 

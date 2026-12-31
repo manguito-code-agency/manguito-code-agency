@@ -28,7 +28,58 @@ import {
 } from "../../payload/core/lib/guard-check/world.mjs";
 
 const BASE = "v0.2.1";
-const ACCEPTED_ASK_TO_PASS = "python3 - <<'PY'\n# don't\nprint(1)\nPY";
+const ODD_BODY = Array.from(
+  { length: 8 },
+  (_, at) => `line ${at} it's "x`,
+).join("\n");
+const writes = (lead, target) =>
+  `${lead}cat > ${target} <<'EOF'\n${ODD_BODY}\nEOF\n`;
+const UNREADABLE_BUT_HARMLESS = new Set([
+  ...[
+    "",
+    "D=$(pwd)\n",
+    "D=$PWD\n",
+    'D="$(pwd)"\n',
+    'D="a b"\n',
+    "D=\n",
+    "D=a*\n",
+    "D=out ",
+    "D=~/x\n",
+    "IFS=/\n",
+    "export D=out\n",
+  ].map((lead) => writes(lead, '"$D/f"')),
+  ...["BASH_ENV=/x\n", "LD_PRELOAD=/x\n", "SHELLOPTS=x\n", "path=/x\n"].map(
+    (lead) => writes(lead, "f"),
+  ),
+  writes("PATH=/x\n", "f"),
+  writes("PATH=/x; ", "f"),
+  writes("HOME=/x\n", '"$HOME/f"'),
+  writes("ls\n", '"$HOME/f"'),
+  writes("PWD=/x\n", '"$PWD/f"'),
+  ...[
+    "$D/f",
+    "'$HOME/f'",
+    '"$1/f"',
+    '"$OLDPWD/f"',
+    '"${D:-out}/f"',
+    '"\\$HOME/f"',
+    "x$PWD/f",
+  ].map((target) => writes("", target)),
+  "cat > f <<'E'\nit's\nE\ngit commit -m \"$(cat <<'EOF'\nfix(kyc): don't\nEOF\n)\"",
+  "cat > f <<EOF\na \\\nb it's\nEOF\n",
+  "cat > f <<EOF\nhi\\\nEOF\n",
+  "cat > f <<EOF\nit's ${x\nEOF\n",
+  "echo $(a",
+  "echo $(case a in a) ;; esac)",
+  "echo ${x",
+  "echo `a",
+  `${"for x in a; do ".repeat(100)}echo`,
+  "if x { ".repeat(214),
+  `${"x) ".repeat(500)}echo`,
+  "python3 - <<'PY'\n# don't\nprint(1)\nPY",
+  `rm -rf ${"a ".repeat(600)}`,
+  `bash -c '${"a&b ".repeat(200)}' ; rm -rf ~`,
+]);
 const corpus = loadCorpus();
 
 describe("committed corpus", () => {
@@ -42,6 +93,14 @@ describe("committed corpus", () => {
 
   test("stays within the size budget", () => {
     assert.ok(statSync(corpusFile).size <= CORPUS_BUDGET_BYTES);
+  });
+
+  test("holds every command listed as unreadable but harmless", () => {
+    const known = new Set(corpus);
+    const missing = [...UNREADABLE_BUT_HARMLESS].filter(
+      (command) => !known.has(command),
+    );
+    assert.deepEqual(missing, []);
   });
 
   test("carries placeholders instead of fixture folders", () => {
@@ -64,7 +123,7 @@ describe("generator", () => {
     const families = [
       ["a compound folder prefix", /cd [a-d][;&| \n]/],
       ["a long write target", /q{4100}/],
-      ["a long nested script", /(?:true;){501}/],
+      ["a long nested script", /(?:true;){2001}/],
     ];
     for (const [name, pattern] of families) {
       assert.ok(
@@ -168,9 +227,9 @@ describe(
       base.cleanup();
     });
 
-    test("no corpus command but the accepted one is judged weaker than the base", () => {
+    test("no corpus command but the listed harmless ones is judged weaker than the base", () => {
       const accepted = ({ command, before, after }) =>
-        command === ACCEPTED_ASK_TO_PASS &&
+        UNREADABLE_BUT_HARMLESS.has(command) &&
         before === "ask" &&
         after === "pass";
       const lines = result.weaker

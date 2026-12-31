@@ -67,7 +67,7 @@ function navigate(id, { url }) {
     );
     event("Page.javascriptDialogOpening", { type: "alert" });
   }
-  send({ id, result: { frameId: "frame-1" } });
+  send({ id, result: { frameId: "frame-1", loaderId: "loader-1" } });
   send({ id: 9999, result: {} });
   event("Network.requestWillBeSent", { requestId: "1" });
   if (mode !== "busy") event("Network.loadingFinished", { requestId: "1" });
@@ -98,6 +98,11 @@ const replies = {
       },
     },
   }),
+  "DOM.getDocument": () => ({ root: { nodeId: 1 } }),
+  "DOM.querySelector": ({ selector }) => ({
+    nodeId: selector === "#missing" ? 0 : 2,
+  }),
+  "DOM.getContentQuads": () => ({ quads: [[10, 20, 30, 20, 30, 60, 10, 60]] }),
   "IO.read": () => {
     const data = Buffer.from(chunks.shift() ?? "").toString("base64");
     return { data, base64Encoded: true, eof: chunks.length === 0 };
@@ -123,6 +128,10 @@ function answer({ id, method, params, sessionId }) {
     return;
   }
   if (method === "Browser.close" && mode === "ignore-close") return;
+  if (mode === "unfocusable" && method === "DOM.focus") {
+    send({ id, error: { code: -32000, message: "Element is not focusable" } });
+    return;
+  }
   if (method === "Page.captureScreenshot" && mode === "no-webp") {
     if (params.format === "webp") {
       send({ id, error: { code: -32000, message: "no webp" } });

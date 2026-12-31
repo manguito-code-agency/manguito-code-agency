@@ -68,7 +68,11 @@ export async function askProgramConsents(
     return answers;
   }
   for (const skill of open) print(PROGRAM_FACTS[skill]);
-  const answer = (await ask(questionFor(open))) ? "allowed" : "refused";
+  const agreed = await ask(questionFor(open), {
+    kind: "helpers",
+    skills: open,
+  });
+  const answer = agreed ? "allowed" : "refused";
   for (const skill of open) answers.set(skill, { answer });
   return answers;
 }

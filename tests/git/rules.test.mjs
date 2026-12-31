@@ -62,15 +62,13 @@ test("git rules: the unconditional lines stay with every toggle off", () => {
   assert.ok(text.includes("never run `git init`"));
 });
 
-test("git rules: the three plain-word commands are named with their words", () => {
+test("git rules: plain words start the three commands", () => {
   const text = compile({});
   for (const word of [
-    "/mca-checkpoint",
-    '"checkpoint"',
-    "/mca-draft",
-    '"make a draft"',
-    "/mca-ship",
-    '"ship it"',
+    "in any words",
+    "`mca-checkpoint`",
+    "`mca-draft`",
+    "`mca-ship`",
   ]) {
     assert.ok(text.includes(word), word);
   }

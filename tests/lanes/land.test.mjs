@@ -6,12 +6,14 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   symlinkSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { readSession } from "../../payload/core/lib/hooks/gates/checklist-session.mjs";
 import { diffComments } from "../../payload/core/lib/hooks/diff.mjs";
 import {
   addConfig,
@@ -22,6 +24,22 @@ import {
   withLaneWorld,
 } from "../helpers/git-repo.mjs";
 import { posixOnly, unprivilegedPosixOnly } from "../helpers/platform.mjs";
+
+test(
+  "land records its files as writes of the chat that ran it",
+  withLaneWorld((world) => {
+    const lane = world.open();
+    lane.put("src/app.txt", "lane\n");
+    const env = { CLAUDE_CODE_SESSION_ID: "sess-land" };
+    const result = world.lane(["land", world.name, "one"], { env });
+    assert.equal(result.code, 0, result.err);
+    const { writes } = readSession("sess-land", world.env);
+    assert.deepEqual(
+      [...writes.keys()],
+      [join(realpathSync(world.repo), "src", "app.txt")],
+    );
+  }),
+);
 
 const noLeftovers = (lane) =>
   readdirSync(dirname(lane.dir)).filter((name) => name.startsWith("."));

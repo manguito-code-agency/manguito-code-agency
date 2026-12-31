@@ -106,30 +106,22 @@ afterEach(() => world.cleanup());
 describe("one screen for updates and offers", () => {
   beforeEach(() => install());
 
-  const summary = (text) => `${text}. Apply? [Y/n]`;
-  const ALL = summary("2 updates, 1 new skill");
+  const ALL = "2 updates, 1 new skill";
   const NO_OFFER = [DOWN, DOWN, " ", ENTER];
-  const LEFT_OUT = summary("2 updates, 0 new skills, 1 not wanted");
-  const NONE = summary("0 updates, 0 new skills, 1 not wanted");
+  const LEFT_OUT = "2 updates, 0 new skills, 1 left out";
+  const NONE = "0 updates, 0 new skills, 1 left out";
   const PICKS = [
-    ["Enter takes the pre-ticks", [ENTER], [""], [ALL], OWNED, "installed"],
-    ["yes typed", [ENTER], ["y"], [ALL], OWNED, "installed"],
-    ["YES typed", [ENTER], ["YES"], [ALL], OWNED, "installed"],
-    ["a after n", ["n", "a", ENTER], [""], [ALL], OWNED, "installed"],
+    ["Enter takes the pre-ticks", [ENTER], ALL, OWNED, "installed"],
+    ["a after n", ["n", "a", ENTER], ALL, OWNED, "installed"],
     [
       "an unticked update is skipped",
       [" ", ENTER],
-      [""],
-      [summary("1 update, 1 new skill")],
+      "1 update, 1 new skill",
       ["gestures"],
       "installed",
     ],
-    ["an unticked offer", NO_OFFER, [""], [LEFT_OUT], OWNED, "declined"],
-    ["nothing ticked", ["n", ENTER], [""], [NONE], [], "declined"],
-    ["unticked, then no", NO_OFFER, ["n"], [LEFT_OUT], [], "untouched"],
-    ["nothing ticked, then no", ["n", ENTER], ["n"], [NONE], [], "untouched"],
-    ["no at the summary", [ENTER], ["n"], [ALL], [], "untouched"],
-    ["anything else typed", [ENTER], ["x"], [ALL], [], "untouched"],
+    ["an unticked offer", NO_OFFER, LEFT_OUT, OWNED, "declined"],
+    ["nothing ticked", ["n", ENTER], NONE, [], "declined"],
   ];
 
   const offerState = () => {
@@ -138,12 +130,13 @@ describe("one screen for updates and offers", () => {
   };
 
   for (const argv of [["update"], ["skills", "update"]]) {
-    for (const [name, keys, replies, asked, moved, offer] of PICKS) {
+    for (const [name, keys, said, moved, offer] of PICKS) {
       test(`${argv.join(" ")}: ${name}`, async () => {
-        const term = terminal({ keys, replies });
-        await run(argv, term);
+        const term = terminal({ keys });
+        const result = await run(argv, term);
         assert.equal(term.screens.length, 1);
-        assert.deepEqual(term.questions, asked);
+        assert.deepEqual(term.questions, []);
+        assert.ok(result.out.split("\n").includes(said), result.out);
         assert.deepEqual(updated(), moved);
         assert.equal(offerState(), offer);
         assert.equal(term.input.isRaw, false);
@@ -242,26 +235,20 @@ describe("one screen for updates and offers", () => {
     assert.deepEqual(updated(), []);
   });
 
-  test("without raw mode the y/N/a questions stay", async () => {
+  test("without raw mode an a answers the rest", async () => {
     const term = terminal({ raw: false, replies: ["a"] });
     await run(["update"], term);
     assert.deepEqual(term.screens, []);
-    assert.deepEqual(term.questions, [
-      "Update animate-expo? [y/N/a]",
-      "Install diagram-design (MIT)? [y/N/a]",
-    ]);
+    assert.deepEqual(term.questions, ["Update animate-expo? [y/N/a]"]);
     assert.deepEqual(updated(), OWNED);
+    assert.ok(locked(OFFER));
   });
 
   test("the permissions question comes after the screen", async () => {
     unanswer(world);
     const term = terminal();
     await run(["update"], term);
-    assert.deepEqual(term.log, [
-      "screen",
-      summary("2 updates, 1 new skill"),
-      `${PERMISSIONS_QUESTION} [y/N]`,
-    ]);
+    assert.deepEqual(term.log, ["screen", `${PERMISSIONS_QUESTION} [y/N/a]`]);
     assert.equal(world.json(".agents/kit.json").permissions.defaults, "off");
   });
 
@@ -311,6 +298,12 @@ describe("a network failure on one skill", () => {
   });
 });
 
+const flat = (text) => text.replace(/\s+/g, " ");
+const LIST_KEYS = [
+  ["Enter keeps the old", [ENTER], ["animate-expo"]],
+  ["a ticks it too", ["a", ENTER], OWNED],
+];
+
 describe("a licence change", () => {
   const licenceFiles = (content) => {
     const files = catalogFiles();
@@ -328,28 +321,29 @@ describe("a licence change", () => {
   ];
 
   for (const [name, installed, edit, text] of SOURCES) {
-    test(`${name} is kept off the screen and Enter keeps the old`, async () => {
-      await install(licenceFiles(installed));
-      const term = terminal({ keys: ["a", ENTER] });
-      await run(["skills", "update"], term, newer(edit));
-      assert.doesNotMatch(term.screens[0], /gestures/);
-      assert.match(term.questions.at(-1), /^Update gestures \(licence /);
-      assert.ok(term.questions.at(-1).includes(text), term.questions.at(-1));
-      assert.ok(term.questions.at(-1).endsWith("[y/N]"));
-      assert.deepEqual(updated(), ["animate-expo"]);
-    });
+    for (const [pressed, keys, moved] of LIST_KEYS) {
+      test(`${name} is on the list unticked: ${pressed}`, async () => {
+        await install(licenceFiles(installed));
+        const term = terminal({ keys });
+        await run(["skills", "update"], term, newer(edit));
+        assert.match(term.screens[0], /\[ \] gestures/);
+        assert.ok(flat(term.screens[0]).includes("! licence"), term.screens[0]);
+        assert.ok(flat(term.screens[0]).includes(text), term.screens[0]);
+        assert.deepEqual(term.questions, []);
+        assert.deepEqual(updated(), moved);
+      });
+    }
   }
 
   const REPLIES = [
     ["Enter", "", ["animate-expo"]],
     ["a", "a", ["animate-expo"]],
-    ["all", "all", ["animate-expo"]],
     ["y", "y", OWNED],
   ];
   for (const [name, reply, moved] of REPLIES) {
-    test(`${name} at its own question`, async () => {
+    test(`without raw mode, ${name} at its own question`, async () => {
       await install();
-      const term = terminal({ replies: ["", reply] });
+      const term = terminal({ raw: false, replies: ["y", reply] });
       await run(["update"], term, newer(relicensed()));
       assert.equal(term.questions[1], LICENCE_QUESTION);
       assert.deepEqual(updated(), moved);
@@ -358,18 +352,26 @@ describe("a licence change", () => {
     });
   }
 
-  test("an a without raw mode never reaches it", async () => {
-    await install();
-    const term = scriptedPrompt(["a"]);
-    await run(["skills", "update"], term, newer(relicensed()));
-    assert.deepEqual(term.questions, [
-      "Update animate-expo? [y/N/a]",
-      LICENCE_QUESTION,
-    ]);
-    assert.deepEqual(updated(), ["animate-expo"]);
-  });
+  const AFTER_A = [
+    ["n", ["animate-expo"]],
+    ["a", ["animate-expo"]],
+    ["y", OWNED],
+  ];
+  for (const [reply, moved] of AFTER_A) {
+    test(`an earlier a never answers it, then ${reply}`, async () => {
+      await install();
+      const term = scriptedPrompt(["a", reply]);
+      const result = await run(["skills", "update"], term, newer(relicensed()));
+      assert.deepEqual(term.questions, [
+        "Update animate-expo? [y/N/a]",
+        LICENCE_QUESTION,
+      ]);
+      assert.doesNotMatch(result.out, /Update gestures.*yes \(all\)/);
+      assert.deepEqual(updated(), moved);
+    });
+  }
 
-  test("a catalog licence change is asked on its own", async () => {
+  test("a catalog licence change is unticked on the list", async () => {
     await install();
     const pkg = clonePackage(world.box, {
       version: "9.9.9",
@@ -386,10 +388,8 @@ describe("a licence change", () => {
       ...term.extra,
     });
     assert.equal(result.code, 0, result.err);
-    assert.equal(
-      term.questions.at(-1),
-      "Update gestures (licence MIT -> ISC)? [y/N]",
-    );
+    assert.ok(flat(term.screens[0]).includes("licence MIT -> ISC"));
+    assert.deepEqual(term.questions, []);
     assert.deepEqual(updated(), ["animate-expo"]);
   });
 
@@ -400,11 +400,11 @@ describe("a licence change", () => {
     const hostile = relicensed(`x${ESC}]0;t\u0007\u202ey`);
     await run(["skills", "update", "gestures"], term, newer(hostile));
     const result = await run(["skills", "update"], apart, newer(hostile));
-    const shown = [...term.questions, ...apart.questions, result.out];
+    const shown = [...term.questions, ...apart.screens, result.out];
     assert.equal(term.questions.length, 1);
-    assert.equal(apart.questions.length, 2);
+    assert.equal(apart.screens.length, 1);
     for (const text of shown) {
-      for (const bad of [ESC, "\u0007", "\u202e"]) {
+      for (const bad of [`${ESC}]`, "\u0007", "\u202e"]) {
         assert.ok(!text.includes(bad), JSON.stringify(text));
       }
     }
@@ -429,37 +429,28 @@ describe("a sealed pin", () => {
     assert.equal(init.code, 0, init.err);
   }
 
-  const REPLIES = [
-    ["Enter", "", ["animate-expo"]],
-    ["a", "a", ["animate-expo"]],
-    ["y", "y", OWNED],
-  ];
-  for (const [name, reply, moved] of REPLIES) {
-    test(`an installed one is asked after the screen: ${name}`, async () => {
+  for (const [name, keys, moved] of LIST_KEYS) {
+    test(`an installed one is on the list unticked: ${name}`, async () => {
       await install();
       await pin("gestures");
-      const term = terminal({ keys: ["a", ENTER], replies: ["", reply] });
+      const term = terminal({ keys });
       await run(["update"], term);
-      assert.doesNotMatch(term.screens[0], /gestures/);
-      assert.match(
-        term.questions[1],
-        /^Update gestures \(\(pinned by kit\.json, not the catalog\)\)\? \[y\/N\]$/,
-      );
+      assert.match(term.screens[0], /\[ \] gestures/);
+      assert.ok(flat(term.screens[0]).includes("pinned by kit.json"));
+      assert.deepEqual(term.questions, []);
       assert.deepEqual(updated(), moved);
     });
   }
 
-  test("an offered one is asked after the screen", async () => {
+  test("an offered one is unticked and Enter does not record a no", async () => {
     await pin("review-animations");
     writeExpoApp(world.box);
-    const term = terminal({ keys: ["a", ENTER] });
+    const term = terminal();
     await run(["update"], term, catalogFetcher());
-    assert.doesNotMatch(term.screens[0], /review-animations/);
-    assert.equal(
-      term.questions.at(-1),
-      "Install review-animations (MIT)? [y/N]",
-    );
+    assert.match(term.screens[0], /\[ \] review-animations/);
+    assert.deepEqual(term.questions, []);
     assert.equal(locked("review-animations"), undefined);
+    assert.equal(kitEntry("review-animations").autoInstall, true);
   });
 });
 
@@ -468,7 +459,7 @@ describe("skills add with no name", () => {
     const term = terminal();
     await run(["skills", "add"], term, catalogFetcher());
     assert.match(term.screens[0], /\[x\] diagram-design/);
-    assert.deepEqual(term.questions, ["0 updates, 1 new skill. Apply? [Y/n]"]);
+    assert.deepEqual(term.questions, []);
     assert.ok(locked(OFFER));
   });
 
@@ -530,22 +521,21 @@ describe("a long list", () => {
 
   test("fits a narrow terminal and Enter takes it all", async () => {
     const term = terminal({ columns: 30, rows: 10 });
-    await run(["skills", "add"], term, catalogFetcher());
+    const result = await run(["skills", "add"], term, catalogFetcher());
     const lines = term.screens[0].split("\n");
     assert.ok(lines.length <= 10, `${lines.length} lines`);
     for (const line of lines) assert.ok(line.length <= 29, line);
     const total = world.lock().thirdParty.length;
     assert.ok(total > 8, `${total} installed`);
-    assert.match(term.questions[0], new RegExp(`${total} new skills`));
+    assert.match(result.out, new RegExp(`${total} new skills`));
   });
 
-  test("helper script consent is asked after the summary", async () => {
+  test("helper script consent is asked after the list", async () => {
     answerProgramConsent(world, "missing");
     const term = terminal();
     await run(["update"], term, catalogFetcher());
     assert.equal(term.log[0], "screen");
-    assert.match(term.log[1], /Apply\? \[Y\/n\]$/);
-    assert.ok(term.log.slice(2).every((line) => /helper scripts/.test(line)));
-    assert.ok(term.log.length > 2);
+    assert.ok(term.log.slice(1).every((line) => /helper scripts/.test(line)));
+    assert.ok(term.log.length > 1);
   });
 });
