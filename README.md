@@ -96,7 +96,7 @@ Every workspace links to the one engine, so one `upgrade` updates them all. Rule
 Run this in the folder that holds your repos, not inside a repo. For example, `shop/` with `shop-api/` and `shop-web/` inside.
 
 ```sh
-npx -y github:manguito-code-agency/manguito-code-agency#v0.3.7 init
+npx -y github:manguito-code-agency/manguito-code-agency#v0.3.8 init
 ```
 
 You see one summary: the files it writes, the permission rules, the pull request branch of each repo, up to 4 agents at once, the plugins and the status line. Then it asks **Set this up?**
@@ -127,14 +127,14 @@ Open Claude Code or Antigravity from that folder, not from a repo inside it. On 
 Other ways to install. Paste this into an agent: it checks the folder, shows the plan, and asks before it applies anything.
 
 ```
-Read https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.7/INSTALL.md and follow it to set up this workspace.
+Read https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.8/INSTALL.md and follow it to set up this workspace.
 If it ends with a command for me to run, show me that line and do not run it.
 ```
 
 Or use `install.sh`: it checks Node 22+, refuses to run inside a git work tree, then runs the npx command above. Flags pass through: `... | sh -s -- --dry-run`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.7/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.8/install.sh | sh
 ```
 
 See [INSTALL.md](INSTALL.md) for the full guide.
@@ -144,7 +144,7 @@ See [INSTALL.md](INSTALL.md) for the full guide.
 Update:
 
 ```sh
-npx -y github:manguito-code-agency/manguito-code-agency#v0.3.7 update
+npx -y github:manguito-code-agency/manguito-code-agency#v0.3.8 update
 ```
 
 `mca update` is one command: it moves the engine to this release, re-syncs the workspaces that point at it, then checks the third-party skills of the current workspace and offers any new default skill and any new skill that fits a stack found in your repos (for example the design skills for a web or app repo). Each install asks first and shows the source and license. Flags: `--all` (the skills of every registered workspace, not only this one; plugins are still checked and offered in the current workspace only), `--yes` (accept every question, allow the [helper scripts](#third-party-skills) that have no answer when run in your own terminal, and install recommended [plugins](#plugins) of the official organization; leave it out when you want to be asked). Outside a terminal every question is answered no and the command says so; rerun with `--yes` to accept. In a terminal that can read single keys, skill updates and new skill offers are one checkbox list (see [Skill list](#skill-list)). In any other terminal, a skill update or a new skill offer is asked as `[y/N/a]`: answer `a` (or `all`) to accept the rest of that kind for the run, `--all` workspaces included; the remaining ones print `<question> yes (all)`. An `a` on a skill update covers only skill updates, and an `a` on a new skill offer covers only new skill offers. An offer for a pin that comes from a sealed `kit.json` never takes `a`. Every other question (pins, permissions, the plan, an engine switch, a key rotation, uninstall) stays `[y/N]` and is asked one by one. `--yes` shows no list, and `--yes` and the non-interactive answer are unchanged. Permissions are asked here too, once, while unanswered (see [Permissions](#permissions)). With the curl path: `curl -fsSL .../install.sh | sh -s -- update --yes`, because stdin is the pipe and the command cannot ask; without `--yes` it installs no skill. The rest is under [Update behaviour](#update-behaviour).
@@ -164,7 +164,7 @@ In your own terminal, `init` shows one summary and asks `Set this up?` (see [Qui
 Uninstall:
 
 ```sh
-npx -y github:manguito-code-agency/manguito-code-agency#v0.3.7 uninstall
+npx -y github:manguito-code-agency/manguito-code-agency#v0.3.8 uninstall
 ```
 
 It removes links, generated agents, the kit's blocks and keys, the allow rules it added, and `permissions.defaults` in `kit.json` when the kit wrote it (a value you set by hand stays), and restores what it replaced. Edited files, `kit.json`, `overlay/`, `state/` and `memory/` stay. `--purge` removes `state/` and `memory/` too. `--remove-engine` removes the shared engine. The diagram-design style choice (the `.diagram-design` marker in the workspace and the profiles under `~/.diagram-design/`) stays: it is the skill's own file, not the kit's.
@@ -555,11 +555,11 @@ In a terminal, `init` shows one box that sums up what it will do, asks once, the
 For a screen reader, set `MCA_PLAIN=1`. Each screen becomes numbered plain rows, with no redraw, no drawing and no spinner. Put it before the command:
 
 ```sh
-MCA_PLAIN=1 npx -y github:manguito-code-agency/manguito-code-agency#v0.3.7 init
+MCA_PLAIN=1 npx -y github:manguito-code-agency/manguito-code-agency#v0.3.8 init
 MCA_PLAIN=1 node <engine>/current/bin/mca.mjs status
 ```
 
-Through `install.sh`, put it after the pipe: `curl -fsSL https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.7/install.sh | MCA_PLAIN=1 sh`. A variable written before `curl` does not reach the installer.
+Through `install.sh`, put it after the pipe: `curl -fsSL https://raw.githubusercontent.com/manguito-code-agency/manguito-code-agency/v0.3.8/install.sh | MCA_PLAIN=1 sh`. A variable written before `curl` does not reach the installer.
 
 Colour is off when `NO_COLOR` is set to a non-empty value.
 
